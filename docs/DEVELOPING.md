@@ -175,7 +175,7 @@ User virtual address space limits in GameOS (3.650.011-CEX):
 | Memblock Type | Virtual Address Range | VA Ceiling | SGX543 Bus Path |
 | --- | --- | ---: | --- |
 | `SCE_KERNEL_MEMBLOCK_TYPE_USER_RW` (cached) | `0x81000000..0xCFFFFFFF` | **1,264 MiB** | `TA_ACP` (Cortex-A9 SCU/PL310 coherent) |
-| `SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE` | `0x68000000..0x7EFFFFFF` | **368 MiB** | `TA_LPDDR0` (direct LPDDR2, non-ACP) |
+| `SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE` | `0x69000000..0x7FFFFFFF` | **368 MiB** | `TA_LPDDR0` (direct LPDDR2, non-ACP) |
 | `SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW` | `0x60000000..0x67FFFFFF` | **128 MiB** | `GPU Xbar` (dedicated CDRAM) |
 
 GameOS expands `SceKernelUserUncache` from 256 MiB to **368 MiB** (reclaiming 112 MiB of the unused `SceKernelUserCDialogNC` window inside SGX543 Heap 20, aligned to `TinyPartitionInitRaw`'s 16 MiB granularity). Static GPU-read assets (textures, static VBOs/IBOs, ring buffers) benefit from `USER_RW_UNCACHE` up to 368 MiB because SGX543 bypasses `TA_ACP` and avoids Cortex-A9 L1/L2 snoop contention. Dynamic CPU-read/write buffers—or single allocations exceeding 368 MiB—should use cached `USER_RW` (`vglUseCachedMem(GL_TRUE)`). `SceGpuEs4` automatically sizes its SGX543 page-table pools for the active profile's Main + 128 MiB CDRAM partitions.

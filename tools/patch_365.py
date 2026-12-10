@@ -425,18 +425,27 @@ def build_sysmem():
          assemble_thumb("ldr r1, [r4, #40]; add.w r3, r3, #0xc0000000; nop; nop; nop; nop; nop", 0x8100bbe6)),
     ]
 
-    # s_userPartitions[] (0x810289C0): reclaim unused SceKernelUserCDialogNC VA
-    # within SGX543 Heap 20 [0x68000000, 0x80000000) (TinyPartitionInitRaw
-    # requires 16 MiB alignment on both vbase and size >= 16 MiB).
+    # s_userPartitions[] (0x810289C0): reclaim upper 112 MiB of unused
+    # SceKernelUserCDialogNC into SceKernelUserUncache within SGX543 Heap 20
+    # [0x68000000, 0x80000000) while preserving stock partition ordering
+    # (TinyPartitionInitRaw requires 16 MiB alignment on vbase and size >= 16 MiB).
+    cdialog_vbase_off = seg0_off + 0x81028a88 - seg0_va
+    cdialog_vbase = struct.unpack("<I", buf[cdialog_vbase_off:cdialog_vbase_off + 4])[0]
+    if cdialog_vbase != 0x68000000:
+        raise RuntimeError(
+            f"sysmem.elf @ 0x81028a88: expected SceKernelUserCDialogNC vbase 0x68000000, "
+            f"got 0x{cdialog_vbase:08x}"
+        )
+
     data_patches = [
-        # [4] SceKernelUserUncache:    0x70000000 (256 MiB) -> 0x68000000 (368 MiB)
+        # [4] SceKernelUserUncache:    0x70000000 (256 MiB) -> 0x69000000 (368 MiB)
         (0x81028a48,
          struct.pack("<II", 0x70000000, 0x10000000),
-         struct.pack("<II", 0x68000000, 0x17000000)),
-        # [6] SceKernelUserCDialogNC:  0x68000000 (128 MiB) -> 0x7F000000 ( 16 MiB)
-        (0x81028a88,
-         struct.pack("<II", 0x68000000, 0x08000000),
-         struct.pack("<II", 0x7f000000, 0x01000000)),
+         struct.pack("<II", 0x69000000, 0x17000000)),
+        # [6] SceKernelUserCDialogNC:  0x68000000 (128 MiB) -> 0x68000000 ( 16 MiB, vbase untouched)
+        (0x81028a8c,
+         struct.pack("<I", 0x08000000),
+         struct.pack("<I", 0x01000000)),
     ]
 
     all_patches = code_patches + data_patches
@@ -450,9 +459,10 @@ def build_sysmem():
 
     for va, _, rep in code_patches:
         print(disasm_thumb(buf[seg0_off + va - seg0_va:seg0_off + va - seg0_va + len(rep)], va))
-    for va, _, rep in data_patches:
-        vbase, sz = struct.unpack("<II", buf[seg0_off + va - seg0_va:seg0_off + va - seg0_va + len(rep)])
-        print(f"  0x{va:08x}: vbase=0x{vbase:08x} size=0x{sz:08x} ({sz // (1024 * 1024)} MiB)")
+    for name, va in (("SceKernelUserUncache", 0x81028a48), ("SceKernelUserCDialogNC", 0x81028a88)):
+        off = seg0_off + va - seg0_va
+        vbase, sz = struct.unpack("<II", buf[off:off + 8])
+        print(f"  0x{va:08x} {name}: vbase=0x{vbase:08x} size=0x{sz:08x} ({sz // (1024 * 1024)} MiB)")
     return skprx_out
 
 

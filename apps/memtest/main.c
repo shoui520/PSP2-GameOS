@@ -68,6 +68,7 @@ enum {
 #define POISON_CDRAM			0xDEADBEEFu
 #define POISON_MAIN				0xCAFEBABEu
 
+#define UNCACHE_RECLAIMED_BASE	0x69000000u
 #define UNCACHE_RECLAIMED_CEIL	0x70000000u
 #define PASS_MAIN_MIN_MB		450u
 #define PASS_SINGLE_MAIN_MIN_MB	440u
@@ -1080,7 +1081,7 @@ static void test_uncache_arena(GxmState *gxm, uint32_t salt, TestResults *res)
 
 	draw_progress(
 		gxm, 6, "Uncached GPU Arena (USER_RW_UNCACHE)",
-		"Allocating >256 MiB uncached LPDDR2 across 0x68000000..0x7EFFFFFF...",
+		"Allocating >256 MiB uncached LPDDR2 across 0x69000000..0x7FFFFFFF...",
 		0, 1, res->total_bytes_rw, errs_so_far);
 
 	BlockSlot blks[MAX_UNCACHE16_CHUNKS + MAX_UNCACHE4_CHUNKS];
@@ -1161,7 +1162,7 @@ static void test_uncache_arena(GxmState *gxm, uint32_t salt, TestResults *res)
 	}
 	res->unc_r_mibs = calc_mibs((uint64_t)res->unc_mb << 20, read_us);
 
-	/* Prove SGX543 DMA operates directly on the lowest reclaimed 0x68xxxxxx uncached block */
+	/* Prove SGX543 DMA operates directly on the lowest reclaimed 0x69xxxxxx uncached block */
 	if (gxm->initialized && res->unc_map_ret == 0) {
 		SceUID cd_uid = INVALID_UID;
 		void  *cd_buf = NULL;
@@ -1238,7 +1239,7 @@ static void write_memtest_report(const GxmState *gxm, int setup_ret, TestResults
 		"5. Single Contiguous Arena Proofs:\n"
 		"  Single Main  = %u MiB contiguous USER_RW @ %p (W=%u R=%u MiB/s, err=%u)\n"
 		"  Single CDRAM = 96 MiB linear USER_CDRAM_RW @ %p (alloc=0x%x map=0x%x, err=%u)\n\n"
-		"6. Expanded Uncached GPU Arena (368 MiB SceKernelUserUncache, 0x68000000..0x7EFFFFFF):\n"
+		"6. Expanded Uncached GPU Arena (368 MiB SceKernelUserUncache, 0x69000000..0x7FFFFFFF):\n"
 		"  Allocated    = %u MiB (%dx16M + %dx4M, lo=%p hi=%p, stop=0x%08x)\n"
 		"  SGX543       = mapAll=0x%x dma4M=0x%x | W=%u R=%u MiB/s | err=%u dma_err=%u\n\n"
 		"libSceGxm:\n"
@@ -1327,7 +1328,7 @@ static void run_full_memtest(GxmState *gxm, int setup_ret, uint32_t run_iter, Te
 
 	int unc_ok =
 		res->unc_mb >= PASS_UNCACHE_MIN_MB &&
-		res->unc_lo_va != NULL &&
+		(uintptr_t)res->unc_lo_va >= UNCACHE_RECLAIMED_BASE &&
 		(uintptr_t)res->unc_lo_va < UNCACHE_RECLAIMED_CEIL &&
 		res->unc_map_ret == 0 &&
 		res->unc_dma_ret == 0 &&
