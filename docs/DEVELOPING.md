@@ -168,26 +168,25 @@ unsigned int sceLibcHeapSize = SCE_LIBC_HEAP_SIZE_EXTENDED_ALLOC_NO_LIMIT;
 
 ## 5. Graphics (`SceGxm`, `vitaGL`, and Shaders)
 
-### Use Cached `USER_RW`, Not `USER_RW_UNCACHE`
+### User Virtual Address Ceilings (`USER_RW` vs. `USER_RW_UNCACHE`)
 
-User virtual address space limits on 3.650.011-CEX:
+User virtual address space limits in GameOS (3.650.011-CEX):
 
-| Memblock Type | Virtual Address Range | VA Ceiling |
-| --- | --- | ---: |
-| `SCE_KERNEL_MEMBLOCK_TYPE_USER_RW` (cached) | `0x81000000..0xCFFFFFFF` | **1,264 MiB** |
-| `SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE` | `0x70000000..0x7FFFFFFF` | **256 MiB** |
-| `SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW` | `0x60000000..0x67FFFFFF` | **128 MiB** |
+| Memblock Type | Virtual Address Range | VA Ceiling | SGX543 Bus Path |
+| --- | --- | ---: | --- |
+| `SCE_KERNEL_MEMBLOCK_TYPE_USER_RW` (cached) | `0x81000000..0xCFFFFFFF` | **1,264 MiB** | `TA_ACP` (Cortex-A9 SCU/PL310 coherent) |
+| `SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE` | `0x68000000..0x7EFFFFFF` | **368 MiB** | `TA_LPDDR0` (direct LPDDR2, non-ACP) |
+| `SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW` | `0x60000000..0x67FFFFFF` | **128 MiB** | `GPU Xbar` (dedicated CDRAM) |
 
-Because `USER_RW_UNCACHE` is capped at 256 MiB VA, GPU-mapped buffers and `vitaGL` dynamic heaps **must use cached `USER_RW`** to access the full 455–482 MiB GameOS RAM pool. `SceGpuEs4` automatically sizes its SGX543 page-table pools for the active profile's Main + 128 MiB CDRAM partitions.
+GameOS expands `SceKernelUserUncache` from 256 MiB to **368 MiB** (reclaiming 112 MiB of the unused `SceKernelUserCDialogNC` window inside SGX543 Heap 20, aligned to `TinyPartitionInitRaw`'s 16 MiB granularity). Static GPU-read assets (textures, static VBOs/IBOs, ring buffers) benefit from `USER_RW_UNCACHE` up to 368 MiB because SGX543 bypasses `TA_ACP` and avoids Cortex-A9 L1/L2 snoop contention. Dynamic CPU-read/write buffers—or single allocations exceeding 368 MiB—should use cached `USER_RW` (`vglUseCachedMem(GL_TRUE)`). `SceGpuEs4` automatically sizes its SGX543 page-table pools for the active profile's Main + 128 MiB CDRAM partitions.
 
 ### Recommended `vitaGL` Configuration
 
-On non-Venezia profiles, `PhyCont` is only **1 MiB**. Disable `vitaGL`'s PhyCont extra-memory pool (`vglUseExtraMem(GL_FALSE)`) and enable cached memory (`vglUseCachedMem(GL_TRUE)`) before initializing:
+On non-Venezia profiles, `PhyCont` is only **1 MiB**. Disable `vitaGL`'s PhyCont extra-memory pool (`vglUseExtraMem(GL_FALSE)`) when `size_phycont < 16 MiB`. Leave `vglUseCachedMem(GL_FALSE)` (default) for up to ~364 MiB of direct non-ACP `VGL_MEM_RAM`, or enable `vglUseCachedMem(GL_TRUE)` if you need CPU-cached GPU buffers or >364 MiB of `VGL_MEM_RAM`:
 
 ```c
 #include <vitaGL.h>
 
-vglUseCachedMem(GL_TRUE);
 if (gameosSdkIsGameOS()) {
 	/* PhyCont is 1 MiB on Default / Networking profiles */
 	SceKernelFreeMemorySizeInfo mem = { .size = sizeof(mem) };

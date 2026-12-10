@@ -388,17 +388,17 @@ def build_nsbl(kd_mb, out_name):
 
 
 # ==============================================================================
-# 1b. sysmem.elf -> sysmem.skprx (Linear contiguous 128 MiB CDRAM VA mapping)
+# 1b. sysmem.elf -> sysmem.skprx (Linear 128 MiB CDRAM VA + 368 MiB UserUncache)
 # ==============================================================================
 def build_sysmem():
-    print("\n=== Patching sysmem.elf (Linear 128 MiB CDRAM VA: 0x60000000..0x67FFFFFF) ===")
+    print("\n=== Patching sysmem.elf (Linear 128 MiB CDRAM VA + 368 MiB SceKernelUserUncache) ===")
     src = os.path.join(FW_DIR, "elf/os0/kd/sysmem.elf")
     buf = bytearray(open(src, "rb").read())
     _, _, phdrs = parse_elf_phdrs(buf)
     relocs = decode_sce_reloc_offsets(buf, phdrs)
     seg0_off, seg0_va = phdrs[0][1], phdrs[0][2]
 
-    patches = [
+    code_patches = [
         # MemBlockCdramPbase (user): pa = va - 0x40000000 (va + 0xc0000000)
         (0x8100a806,
          bytes.fromhex("b5f1c24f" "2cbf" "05f13f45" "05f14745"),
@@ -424,16 +424,35 @@ def build_sysmem():
          bytes.fromhex("b3f1c24f" "a16a" "2cbf" "03f13f43" "03f14743"),
          assemble_thumb("ldr r1, [r4, #40]; add.w r3, r3, #0xc0000000; nop; nop; nop; nop; nop", 0x8100bbe6)),
     ]
-    check_no_reloc_overlap("sysmem.elf", relocs, seg0_va, patches)
-    patch_bytes_checked(buf, seg0_off, seg0_va, patches, "sysmem.elf")
+
+    # s_userPartitions[] (0x810289C0): reclaim unused SceKernelUserCDialogNC VA
+    # within SGX543 Heap 20 [0x68000000, 0x80000000) (TinyPartitionInitRaw
+    # requires 16 MiB alignment on both vbase and size >= 16 MiB).
+    data_patches = [
+        # [4] SceKernelUserUncache:    0x70000000 (256 MiB) -> 0x68000000 (368 MiB)
+        (0x81028a48,
+         struct.pack("<II", 0x70000000, 0x10000000),
+         struct.pack("<II", 0x68000000, 0x17000000)),
+        # [6] SceKernelUserCDialogNC:  0x68000000 (128 MiB) -> 0x7F000000 ( 16 MiB)
+        (0x81028a88,
+         struct.pack("<II", 0x68000000, 0x08000000),
+         struct.pack("<II", 0x7f000000, 0x01000000)),
+    ]
+
+    all_patches = code_patches + data_patches
+    check_no_reloc_overlap("sysmem.elf", relocs, seg0_va, all_patches)
+    patch_bytes_checked(buf, seg0_off, seg0_va, all_patches, "sysmem.elf")
 
     elf_out = os.path.join(OUT_DIR, "sysmem.elf")
     skprx_out = os.path.join(OUT_DIR, "sysmem.skprx")
     open(elf_out, "wb").write(buf)
     pack_fself(elf_out, skprx_out, os.path.join(FW_DIR, "fs/os0/kd/sysmem.skprx"))
 
-    for va, _, rep in patches:
+    for va, _, rep in code_patches:
         print(disasm_thumb(buf[seg0_off + va - seg0_va:seg0_off + va - seg0_va + len(rep)], va))
+    for va, _, rep in data_patches:
+        vbase, sz = struct.unpack("<II", buf[seg0_off + va - seg0_va:seg0_off + va - seg0_va + len(rep)])
+        print(f"  0x{va:08x}: vbase=0x{vbase:08x} size=0x{sz:08x} ({sz // (1024 * 1024)} MiB)")
     return skprx_out
 
 

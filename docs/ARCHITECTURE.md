@@ -185,13 +185,16 @@ Under the stock rotation, a contiguous physical allocation crossing `PA 0x26FFFF
 
 ### 3.3 User Virtual Address Spaces & SGX543 MMU
 
-| Address Space | Virtual Range | Size | Backing Memblock Type |
-| --- | --- | ---: | --- |
-| `SceKernelUserCdram` | `0x60000000..0x67FFFFFF` | 128 MiB | `SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW` |
-| `SceKernelUserUncache` | `0x70000000..0x7FFFFFFF` | 256 MiB | `SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE` |
-| `SceKernelUserMain` | `0x81000000..0xCFFFFFFF` | 1,264 MiB | `SCE_KERNEL_MEMBLOCK_TYPE_USER_RW` |
+| Address Space | Stock Virtual Range (Size) | GameOS Virtual Range (Size) | Backing Memblock Type |
+| --- | --- | --- | --- |
+| `SceKernelUserCdram` | `0x60000000..0x67FFFFFF` (128 MiB) | `0x60000000..0x67FFFFFF` (128 MiB) | `SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW` |
+| `SceKernelUserUncache` | `0x70000000..0x7FFFFFFF` (256 MiB) | `0x68000000..0x7EFFFFFF` (368 MiB) | `SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE` |
+| `SceKernelUserCDialogNC` | `0x68000000..0x6FFFFFFF` (128 MiB) | `0x7F000000..0x7FFFFFFF` (16 MiB) | `SCE_KERNEL_MEMBLOCK_TYPE_USER_CDIALOG_NC_RW` |
+| `SceKernelUserMain` | `0x81000000..0xCFFFFFFF` (1,264 MiB) | `0x81000000..0xCFFFFFFF` (1,264 MiB) | `SCE_KERNEL_MEMBLOCK_TYPE_USER_RW` |
 
-`SceGpuEs4` sizes its SGX543 MMU page-table pools during driver initialization from the active physical partitions configured by `SceProcessmgr`, allowing `sceGxmMapMemory()` across the full profile cached `USER_RW` partition (up to 482 MiB) and the entire 128 MiB linear CDRAM partition. `SceKernelUserUncache` retains its 256 MiB virtual ceiling.
+`SceSysmem` `s_userPartitions[]` (`0x810289C0`) is patched in GameOS to reclaim 112 MiB of the unused `SceKernelUserCDialogNC` window into `SceKernelUserUncache` (`0x68000000..0x7EFFFFFF`, 16 MiB-aligned per `TinyPartitionInitRaw`), expanding uncached direct-to-LPDDR2 GPU virtual address space from 256 MiB to **368 MiB** while retaining 16 MiB for `SceKernelUserCDialogNC` (`0x7F000000..0x7FFFFFFF`). The combined `[0x68000000, 0x80000000)` span remains identically aligned with `SceGpuEs4` Heap 20 (`0x07000014`, 384 MiB uncached) and every OS uncached-VA classification (`(va - 0x60000000) < 0x21000000` in `SceSysmem`, `SceDmacMgr`, `SceSblDmac5Mgr`, `SceAudio`, and `SceVenezia`).
+
+`SceGpuEs4` sizes its SGX543 MMU page-table pools during driver initialization from the active physical partitions configured by `SceProcessmgr`, allowing `sceGxmMapMemory()` across the full 368 MiB uncached `USER_RW_UNCACHE` window (direct `SSX_MainXB_TA_LPDDR0`, PTE `0x000`), the full profile cached `USER_RW` partition (up to 482 MiB, ACP-coherent `SSX_MainXB_TA_ACP`, PTE `0x7E0`), and the entire 128 MiB linear CDRAM partition.
 
 ---
 
@@ -213,7 +216,7 @@ Under the stock rotation, a contiguous physical allocation crossing `PA 0x26FFFF
 | --- | --- | --- |
 | `NSKBL` (`nsbl.bin`, `nsbl_net.bin`) | `0x510010EE`, `0x510017D4`, `0x510018A8`, `0x510018E0`, `0x51001900`, `0x51016EA4`, `0x51016F94`, `0x51016FD0` | `bl`/`b.w` hooks into `nsbl_hooks.bin` vector table at `0x51200000`. |
 | `NSKBL` (`nsbl.bin`, `nsbl_net.bin`) | `0x5100D036`, `0x5100D1BE`, `0x5100D1C2` | `mov.w fp, #0x1800000` (24 MiB KD in `nsbl.bin`) or `#0x1A00000` (26 MiB KD in `nsbl_net.bin`). |
-| `SceSysmem` | `0x8100A806`, `0x8100A816`, `0x8100B904`, `0x8100BAFC`, `0x8100BB90`, `0x8100BBE6` | Linear CDRAM VA↔PA bijection (`±0x40000000` user, identity kernel). |
+| `SceSysmem` | `0x8100A806`, `0x8100A816`, `0x8100B904`, `0x8100BAFC`, `0x8100BB90`, `0x8100BBE6`, `0x81028A48`, `0x81028A88` | Linear CDRAM VA↔PA bijection (`±0x40000000` user, identity kernel) and `s_userPartitions[]` expansion of `SceKernelUserUncache` to `0x68000000..0x7EFFFFFF` (368 MiB) by shrinking `SceKernelUserCDialogNC` to `0x7F000000..0x7FFFFFFF` (16 MiB, 16 MiB-aligned for `TinyPartitionInitRaw`) inside SGX543 Heap 20 (`0x68000000..0x7FFFFFFF`). |
 | `SceSblACMgr` | `0x8100284C`..`0x81002853` | Sets `fatfsUserPermissions[6..7]` from `{0x0, 0x0}` to `{0x1, 0x1}` (`VFS_AC_MODE_READ`), permitting `0x10`/`0x20` user threads to stat, read, and load system-attribute FAT files (such as `ur0:data/libshacccg.suprx`) while preserving write denial. |
 | `SceSdif` | `0x81003E7C` + cave `0x8100BCE0` (`sdif_cave.S`) | Hooks `sceMmcReadSector`. When `part->contextGlobal->port.index == 0` (`+0x2420`) and `sector == 0`, reads/copies Enso's real SCE MBR from sector 1 if `"Sony Computer En"` matches; falls back to sector 0 otherwise. |
 | `SceSdstor` | `0x810012FC`, `0x8100249E`, `0x81002946` | NOPs branches gated on `SceSysrootForDriver_55392965()` / `SceSysrootForDriver_F804F761()` so GameCard port 1 initializes standard SD/SDHC/SDXC media (SD2Vita) via `SceSdifForDriver_C1271539`. |
@@ -343,6 +346,7 @@ During installation, `apps/manager/payload_sync.cpp` clones `ur0:tai/taihen.skpr
 3. **SGX543 DMA round-trip:** Maps the highest 16 MiB LPDDR2 block and highest 4 MiB CDRAM block via `sceGxmMapMemory()`, fills both destinations with poison patterns (`0xDEADBEEF`, `0xCAFEBABE`), executes two 1024×1024 `RAW32` `sceGxmTransferCopy` transfers (`Hi-Main → Hi-CDRAM → Hi-Main`), and verifies every word of both destinations.
 4. **PhyCont:** Frees LPDDR2/CDRAM pools, allocates all `USER_MAIN_PHYCONT_RW`, and executes write, verify+invert, and complement-verify passes.
 5. **Single-block contiguity:** Allocates and verifies the maximum single contiguous `USER_RW` block (`>= 440 MiB` on Default) and a single 96 MiB linear `USER_CDRAM_RW` block spanning the legacy `0x27000000`/`0x67000000` boundary, including `sceGxmMapMemory()` over the full 96 MiB.
+6. **Expanded uncached GPU arena (`USER_RW_UNCACHE`):** Allocates `>= 340 MiB` across `SceKernelUserUncache` (`0x68000000..0x7EFFFFFF`), verifies lowest VA `< 0x70000000` in the reclaimed window, maps all blocks simultaneously via `sceGxmMapMemory()`, performs 100% write + readback verification, and executes a 4 MiB SGX543 `sceGxmTransferCopy` round-trip from the reclaimed `0x68xxxxxx` block through CDRAM.
 
 ### 7.3 GameOS SDK
 
@@ -359,4 +363,4 @@ During installation, `apps/manager/payload_sync.cpp` clones `ur0:tai/taihen.skpr
 - **Omitted services:** `SceShell`, `SceCommonDialog`, `SceWlanBt`, `SceBt`, `SceCamera`, `SceAudioIn`, `SceHid`, `SceCompat`, `SceUdcd`, `SceMtpIf`, `SceUsbServ`, and `SceUsbstorVStor` are omitted; their user syscall libraries are stubbed by `GameosStubs` (`SCE_ERROR_ERRNO_ENODEV`) and `SceShellSvc` returns a disconnected `IPMI::ClientImpl` so callers receive clean errors instead of crashing. On non-networking profiles, `GameosNetPsStub` stubs `SceNetPsForSyscalls` with `-SCE_NET_ENETDOWN` so `SceNet`/`SceLibNetCtl` load cleanly offline; applications requiring an active loopback/BSD socket stack (`lo0 = 127.0.0.1`) should boot with `GAMEOS_PROFILE_NETWORK` or `GAMEOS_PROFILE_VENEZIA_NETWORK`. Applications requiring hardware video decode (`SceAvcodec` / Venezia) should boot with `GAMEOS_PROFILE_VENEZIA` or `GAMEOS_PROFILE_VENEZIA_NETWORK`.
 - **Application allocators:**
   - `newlib` defaults to a fixed 128 MiB `USER_RW` heap (`_newlib_heap_size_user`); dynamic sizing should query `sceKernelGetFreeMemorySize()` or use `SceLibc` with `SCE_LIBC_HEAP_SIZE_EXTENDED_ALLOC_NO_LIMIT`.
-  - `SceKernelUserUncache` is limited to 256 MiB VA and `PhyCont` is 1 MiB on non-Venezia profiles; GPU-backed heaps should allocate cached `USER_RW` (`vglUseCachedMem(GL_TRUE)`, `vglUseExtraMem(GL_FALSE)`).
+  - `SceKernelUserUncache` provides 368 MiB VA (`0x68000000..0x7EFFFFFF`, direct non-ACP SGX543 path) and `SceKernelUserMain` provides 1,264 MiB VA (`0x81000000..0xCFFFFFFF`, ACP-coherent cached path). `PhyCont` is 1 MiB on non-Venezia profiles (`vglUseExtraMem(GL_FALSE)`).

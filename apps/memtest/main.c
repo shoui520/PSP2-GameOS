@@ -16,12 +16,14 @@
 #define REPORT_PATH				"ux0:data/gameos_memtest.txt"
 
 enum {
-	MEMTEST_STEPS           = 5,
+	MEMTEST_STEPS           = 6,
 	MAX_MAIN_CHUNKS         = 36,
 	MAX_MAIN1_CHUNKS        = 32,
 	MAX_CDRAM_CHUNKS        = 36,
 	MAX_CDRAM1_CHUNKS       = 8,
 	MAX_PHY_CHUNKS          = 32,
+	MAX_UNCACHE16_CHUNKS    = 24,
+	MAX_UNCACHE4_CHUNKS     = 8,
 
 	INVALID_UID             = -1,
 	STATUS_NOT_RUN          = -1,
@@ -31,6 +33,8 @@ enum {
 #define MAIN_CHUNK_SZ			(16u  * ONE_MIB)
 #define CDRAM_CHUNK_SZ			(4u   * ONE_MIB)
 #define CDRAM_BIG_SZ			(96u  * ONE_MIB)
+#define UNCACHE_CHUNK_SZ		(16u  * ONE_MIB)
+#define UNCACHE_FINE_SZ			(4u   * ONE_MIB)
 #define SINGLE_MAIN_SLICE_SZ	(32u  * ONE_MIB)
 #define CDRAM_BIG_SLICE_SZ		(16u  * ONE_MIB)
 #define RING_BUF_SZ				(512u * 1024u)
@@ -57,13 +61,18 @@ enum {
 #define SEED_GPU_BASE			0x6D700001u
 #define SEED_SINGLE_MAIN_BASE	0x77AA0001u
 #define SEED_CD_BIG_BASE		0x88BB0001u
+#define SEED_UNC16_BASE			0x99CC0001u
+#define SEED_UNC4_BASE			0xAADD0001u
+#define SEED_UNC_GPU_BASE		0xBBEE0001u
 
 #define POISON_CDRAM			0xDEADBEEFu
 #define POISON_MAIN				0xCAFEBABEu
 
+#define UNCACHE_RECLAIMED_CEIL	0x70000000u
 #define PASS_MAIN_MIN_MB		450u
 #define PASS_SINGLE_MAIN_MIN_MB	440u
 #define PASS_CDRAM_MIN_MB		128u
+#define PASS_UNCACHE_MIN_MB		340u
 
 #define COL_BAR_BG				0xFF342A20u
 #define COL_BAR_FILL			0xFF58C848u
@@ -157,6 +166,19 @@ typedef struct TestResults {
 	int       cd_big_map_ret;
 	void     *cd_big_va;
 	ErrSample cd_big_err;
+
+	uint32_t  unc_mb;
+	int       unc_16m_cnt;
+	int       unc_4m_cnt;
+	int       unc_stop_err;
+	void     *unc_lo_va;
+	void     *unc_hi_va;
+	int       unc_map_ret;
+	int       unc_dma_ret;
+	uint32_t  unc_w_mibs;
+	uint32_t  unc_r_mibs;
+	ErrSample unc_err;
+	ErrSample unc_dma_err;
 
 	uint64_t  total_bytes_rw;
 	uint64_t  total_elapsed_us;
@@ -1048,11 +1070,147 @@ static void test_contiguous_cdram(GxmState *gxm, uint32_t salt, TestResults *res
 	sceKernelFreeMemBlock(uid);
 }
 
+static void test_uncache_arena(GxmState *gxm, uint32_t salt, TestResults *res)
+{
+	uint32_t errs_so_far =
+		res->main_err.count + res->cd_err.count +
+		res->gpu_cd_err.count + res->gpu_main_err.count +
+		res->phy_err.count + res->single_main_err.count +
+		res->cd_big_err.count;
+
+	draw_progress(
+		gxm, 6, "Uncached GPU Arena (USER_RW_UNCACHE)",
+		"Allocating >256 MiB uncached LPDDR2 across 0x68000000..0x7EFFFFFF...",
+		0, 1, res->total_bytes_rw, errs_so_far);
+
+	BlockSlot blks[MAX_UNCACHE16_CHUNKS + MAX_UNCACHE4_CHUNKS];
+	int total = 0;
+
+	res->unc_16m_cnt = alloc_chunk_series(
+		"MTUnc16", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, UNCACHE_CHUNK_SZ,
+		MAX_UNCACHE16_CHUNKS, SEED_UNC16_BASE, salt,
+		blks, &total, &res->unc_stop_err, NULL);
+
+	res->unc_4m_cnt = alloc_chunk_series(
+		"MTUnc4", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, UNCACHE_FINE_SZ,
+		MAX_UNCACHE4_CHUNKS, SEED_UNC4_BASE, salt,
+		blks, &total, NULL, NULL);
+
+	res->unc_mb = (uint32_t)res->unc_16m_cnt * 16u + (uint32_t)res->unc_4m_cnt * 4u;
+	if (total == 0)
+		return;
+
+	int lo_idx = 0;
+	int hi_idx = 0;
+	for (int i = 1; i < total; i++) {
+		if ((uintptr_t)blks[i].base < (uintptr_t)blks[lo_idx].base)
+			lo_idx = i;
+		if ((uintptr_t)blks[i].base > (uintptr_t)blks[hi_idx].base)
+			hi_idx = i;
+	}
+	res->unc_lo_va = blks[lo_idx].base;
+	res->unc_hi_va = blks[hi_idx].base;
+
+	int mapped_cnt = 0;
+	if (gxm->initialized) {
+		const SceGxmMemoryAttribFlags rw = SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE;
+		res->unc_map_ret = 0;
+		for (int i = 0; i < total; i++) {
+			int r = sceGxmMapMemory(blks[i].base, blks[i].size, rw);
+			if (r < 0) {
+				res->unc_map_ret = r;
+				break;
+			}
+			mapped_cnt++;
+		}
+	}
+
+	uint64_t write_us = 0;
+	uint32_t done_mb  = 0;
+
+	for (int i = 0; i < total; i++) {
+		uint64_t t0 = sceKernelGetProcessTimeWide();
+		mem_write_pattern(blks[i].base, blks[i].size, blks[i].seed);
+		write_us += sceKernelGetProcessTimeWide() - t0;
+
+		res->total_bytes_rw += blks[i].size;
+		done_mb             += blks[i].size >> 20;
+
+		draw_progress(
+			gxm, 6, "Uncached GPU Arena (USER_RW_UNCACHE)",
+			"Pass 1/2: Writing 100% of simultaneous SGX-mapped uncached RAM...",
+			done_mb, res->unc_mb, res->total_bytes_rw, errs_so_far + res->unc_err.count);
+	}
+	res->unc_w_mibs = calc_mibs((uint64_t)res->unc_mb << 20, write_us);
+
+	uint64_t read_us = 0;
+	done_mb = 0;
+
+	for (int i = 0; i < total; i++) {
+		uint64_t t0 = sceKernelGetProcessTimeWide();
+		mem_verify_pattern(blks[i].base, blks[i].size, blks[i].seed, 0, &res->unc_err);
+		read_us += sceKernelGetProcessTimeWide() - t0;
+
+		res->total_bytes_rw += blks[i].size;
+		done_mb             += blks[i].size >> 20;
+
+		draw_progress(
+			gxm, 6, "Uncached GPU Arena (USER_RW_UNCACHE)",
+			"Pass 2/2: Verifying 100% of simultaneous SGX-mapped uncached RAM...",
+			done_mb, res->unc_mb, res->total_bytes_rw, errs_so_far + res->unc_err.count);
+	}
+	res->unc_r_mibs = calc_mibs((uint64_t)res->unc_mb << 20, read_us);
+
+	/* Prove SGX543 DMA operates directly on the lowest reclaimed 0x68xxxxxx uncached block */
+	if (gxm->initialized && res->unc_map_ret == 0) {
+		SceUID cd_uid = INVALID_UID;
+		void  *cd_buf = NULL;
+		const SceGxmMemoryAttribFlags rw = SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE;
+
+		int r = gxm_alloc_and_map(
+			"MTUncDmaCD", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+			GPU_XFER_BYTES, rw, &cd_uid, &cd_buf);
+		if (r == 0) {
+			void    *unc_buf  = blks[lo_idx].base;
+			uint32_t dma_seed = SEED_UNC_GPU_BASE ^ salt;
+
+			mem_write_pattern(unc_buf, GPU_XFER_BYTES, dma_seed);
+			mem_fill_const(cd_buf, GPU_XFER_BYTES, POISON_CDRAM);
+
+			r = gpu_transfer_copy_4m(unc_buf, cd_buf);
+			if (r == 0)
+				r = sceGxmTransferFinish();
+			if (r == 0) {
+				mem_fill_const(unc_buf, GPU_XFER_BYTES, POISON_MAIN);
+				r = gpu_transfer_copy_4m(cd_buf, unc_buf);
+			}
+			if (r == 0)
+				r = sceGxmTransferFinish();
+
+			res->unc_dma_ret = r;
+			if (r == 0) {
+				mem_verify_pattern(unc_buf, GPU_XFER_BYTES, dma_seed, 0, &res->unc_dma_err);
+				res->total_bytes_rw += (uint64_t)GPU_XFER_BYTES * 3ull;
+			}
+
+			sceGxmUnmapMemory(cd_buf);
+			sceKernelFreeMemBlock(cd_uid);
+		} else {
+			res->unc_dma_ret = r;
+		}
+	}
+
+	for (int i = 0; i < mapped_cnt; i++)
+		sceGxmUnmapMemory(blks[i].base);
+
+	free_block_slots(blks, total);
+}
+
 static void write_memtest_report(const GxmState *gxm, int setup_ret, TestResults *res)
 {
 	uint32_t rw_mib     = (uint32_t)(res->total_bytes_rw >> 20);
 	uint32_t sec_tenths = (uint32_t)(res->total_elapsed_us / 100000ull);
-	char report[3072];
+	char report[3584];
 
 	int rlen = snprintf(
 		report, sizeof(report),
@@ -1080,6 +1238,9 @@ static void write_memtest_report(const GxmState *gxm, int setup_ret, TestResults
 		"5. Single Contiguous Arena Proofs:\n"
 		"  Single Main  = %u MiB contiguous USER_RW @ %p (W=%u R=%u MiB/s, err=%u)\n"
 		"  Single CDRAM = 96 MiB linear USER_CDRAM_RW @ %p (alloc=0x%x map=0x%x, err=%u)\n\n"
+		"6. Expanded Uncached GPU Arena (368 MiB SceKernelUserUncache, 0x68000000..0x7EFFFFFF):\n"
+		"  Allocated    = %u MiB (%dx16M + %dx4M, lo=%p hi=%p, stop=0x%08x)\n"
+		"  SGX543       = mapAll=0x%x dma4M=0x%x | W=%u R=%u MiB/s | err=%u dma_err=%u\n\n"
 		"libSceGxm:\n"
 		"  setup=0x%08x fb_alloc=0x%08x init=0x%08x ctx=0x%08x fb_map=0x%08x\n",
 		res->all_pass ? "PASS" : "PARTIAL / ERROR",
@@ -1105,6 +1266,9 @@ static void write_memtest_report(const GxmState *gxm, int setup_ret, TestResults
 		res->single_main_mb, res->single_main_va, res->single_main_w_mibs, res->single_main_r_mibs,
 		res->single_main_err.count,
 		res->cd_big_va, res->cd_big_alloc_ret, res->cd_big_map_ret, res->cd_big_err.count,
+		res->unc_mb, res->unc_16m_cnt, res->unc_4m_cnt, res->unc_lo_va, res->unc_hi_va, res->unc_stop_err,
+		res->unc_map_ret, res->unc_dma_ret, res->unc_w_mibs, res->unc_r_mibs,
+		res->unc_err.count, res->unc_dma_err.count,
 		setup_ret, gxm->fb_alloc_ret, gxm->gxm_init_ret, gxm->gxm_ctx_ret, gxm->gxm_fb_map_ret);
 
 	res->log_ok = write_report_file(REPORT_PATH, report, rlen);
@@ -1120,6 +1284,8 @@ static void run_full_memtest(GxmState *gxm, int setup_ret, uint32_t run_iter, Te
 	res->gpu_finish_ret   = STATUS_NOT_RUN;
 	res->cd_big_alloc_ret = STATUS_NOT_RUN;
 	res->cd_big_map_ret   = STATUS_NOT_RUN;
+	res->unc_map_ret      = STATUS_NOT_RUN;
+	res->unc_dma_ret      = STATUS_NOT_RUN;
 
 	uint64_t t_start = sceKernelGetProcessTimeWide();
 
@@ -1149,13 +1315,24 @@ static void run_full_memtest(GxmState *gxm, int setup_ret, uint32_t run_iter, Te
 	test_phycont(gxm, salt, res);
 	test_contiguous_main(gxm, salt, res);
 	test_contiguous_cdram(gxm, salt, res);
+	test_uncache_arena(gxm, salt, res);
 
 	res->total_elapsed_us = sceKernelGetProcessTimeWide() - t_start;
 	res->total_errors =
 		res->main_err.count + res->cd_err.count +
 		res->gpu_cd_err.count + res->gpu_main_err.count +
 		res->phy_err.count + res->single_main_err.count +
-		res->cd_big_err.count;
+		res->cd_big_err.count + res->unc_err.count +
+		res->unc_dma_err.count;
+
+	int unc_ok =
+		res->unc_mb >= PASS_UNCACHE_MIN_MB &&
+		res->unc_lo_va != NULL &&
+		(uintptr_t)res->unc_lo_va < UNCACHE_RECLAIMED_CEIL &&
+		res->unc_map_ret == 0 &&
+		res->unc_dma_ret == 0 &&
+		res->unc_err.count == 0 &&
+		res->unc_dma_err.count == 0;
 
 	res->all_pass =
 		res->main_mb          >= PASS_MAIN_MIN_MB &&
@@ -1163,6 +1340,7 @@ static void run_full_memtest(GxmState *gxm, int setup_ret, uint32_t run_iter, Te
 		res->cd_total_mb      >= PASS_CDRAM_MIN_MB &&
 		res->cd_big_alloc_ret == 0 &&
 		res->cd_big_map_ret   == 0 &&
+		unc_ok &&
 		is_gpu_ok(gxm, res) &&
 		res->total_errors     == 0;
 
@@ -1192,57 +1370,65 @@ static void draw_results(GxmState *gxm, const TestResults *res)
 	uint32_t single_col = (res->single_main_mb >= PASS_SINGLE_MAIN_MIN_MB && res->single_main_err.count == 0) ? COL_GREEN : COL_YELLOW;
 	uint32_t cd_col     = (res->cd_total_mb >= PASS_CDRAM_MIN_MB && res->cd_err.count == 0) ? COL_GREEN : COL_YELLOW;
 	uint32_t cdbig_col  = (res->cd_big_alloc_ret == 0 && res->cd_big_map_ret == 0 && res->cd_big_err.count == 0) ? COL_GREEN : COL_RED;
+	uint32_t unc_col    = (res->unc_mb >= PASS_UNCACHE_MIN_MB && res->unc_map_ret == 0 &&
+	                       res->unc_dma_ret == 0 && res->unc_err.count == 0 && res->unc_dma_err.count == 0)
+	                    ? COL_GREEN : COL_RED;
 
-	int y = 72;
+	int y = 68;
 
 	fb_printf(&gxm->fb, 24, y, main_col, 2,
 		"Main RAM : %u MiB R/W+Inv (W:%u R:%u MB/s)",
 		res->main_mb, res->main_w_mibs, res->main_r_mibs);
-	y += 32;
+	y += 30;
 
 	fb_printf(&gxm->fb, 24, y, single_col, 2,
 		"1x Heap  : %u MiB contig @ %p (Err:%u)",
 		res->single_main_mb, res->single_main_va, res->single_main_err.count);
-	y += 32;
+	y += 30;
 
 	fb_printf(&gxm->fb, 24, y, cd_col, 2,
 		"CDRAM    : %u+%uPB+%uFB=%uM (W:%u R:%u MB/s)",
 		res->cd_alloc_mb, res->gxm_pb_mb, res->fb_cdram_mb,
 		res->cd_total_mb, res->cd_w_mibs, res->cd_r_mibs);
-	y += 32;
+	y += 30;
 
 	fb_printf(&gxm->fb, 24, y, cdbig_col, 2,
 		"CDRAM 96M: %s @ %p (GXM:%x Err:%u)",
 		res->cd_big_alloc_ret == 0 ? "OK" : "FAIL",
 		res->cd_big_va, res->cd_big_map_ret, res->cd_big_err.count);
-	y += 32;
+	y += 30;
+
+	fb_printf(&gxm->fb, 24, y, unc_col, 2,
+		"Uncache  : %u MiB @ %p (GXM:%x DMA:%x)",
+		res->unc_mb, res->unc_lo_va, res->unc_map_ret, res->unc_dma_ret);
+	y += 30;
 
 	fb_printf(&gxm->fb, 24, y, res->phy_err.count == 0 ? COL_CYAN : COL_RED, 2,
 		"PhyCont  : %u MiB 100%% R/W+Inv (Err:%u)",
 		res->phy_mb, res->phy_err.count);
-	y += 36;
+	y += 32;
 
 	fb_printf(&gxm->fb, 24, y, gpu_ok ? COL_GREEN : COL_RED, 2,
 		"SGX543   : 4M HiMain->HiCD->HiMain %s (%u MB/s)",
 		gpu_ok ? "PASS" : "FAIL", res->gpu_mibs);
-	y += 36;
+	y += 32;
 
 	fb_printf(&gxm->fb, 24, y, res->total_errors == 0 ? COL_WHITE : COL_RED, 2,
 		"Verified : %u.%02u GiB (%u MiB) in %u.%us | Err:%u",
 		rw_mib / 1024u, ((rw_mib % 1024u) * 100u) / 1024u,
 		rw_mib, sec_tenths / 10u, sec_tenths % 10u, res->total_errors);
-	y += 32;
+	y += 30;
 
 	fb_printf(&gxm->fb, 24, y, COL_WHITE, 2,
 		"Combined : %u MiB Main+Phy + %u MiB CDRAM",
 		res->main_mb + res->phy_mb, res->cd_total_mb);
-	y += 32;
+	y += 30;
 
 	fb_printf(&gxm->fb, 24, y, res->log_ok ? COL_GRAY : COL_RED, 2,
 		"Report   : %s (%s)", REPORT_PATH, res->log_ok ? "SAVED" : "WRITE ERR");
 
 	if (!gpu_ok) {
-		y += 32;
+		y += 30;
 		fb_printf(&gxm->fb, 24, y, COL_RED, 2,
 			"GPU Diag : m=%x c=%x cp1=%x cp2=%x e=%u/%u",
 			res->gpu_map_main_ret, res->gpu_map_cd_ret,
@@ -1253,8 +1439,10 @@ static void draw_results(GxmState *gxm, const TestResults *res)
 		                   : res->single_main_err.count ? &res->single_main_err
 		                   : res->cd_err.count          ? &res->cd_err
 		                   : res->cd_big_err.count      ? &res->cd_big_err
+		                   : res->unc_err.count         ? &res->unc_err
+		                   : res->unc_dma_err.count     ? &res->unc_dma_err
 		                   : &res->phy_err;
-		y += 32;
+		y += 30;
 		fb_printf(&gxm->fb, 24, y, COL_RED, 2,
 			"1st Err  : @%08x exp=%08x got=%08x",
 			e->first_addr, e->first_exp, e->first_got);
