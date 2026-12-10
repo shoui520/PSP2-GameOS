@@ -1,0 +1,295 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resource version="0.1" type="normal" id="gameos_plugin">
+  <pagetable>
+    <!-- Persistent background -->
+    <page id="page_bg">
+      <plane id="bg_root">
+        <plane style="style_bg" id="bg_plane">
+          <layout_hint align="0, 0" size="960, 544" pos="0, 0" />
+        </plane>
+      </plane>
+    </page>
+
+    <!-- Persistent bottom-left developer notice overlay (3.650.011-TOOL SceShell layout) -->
+    <page id="page_dev_notice" />
+
+    <!-- Root page: GameOS (no Back corner button) -->
+    <page id="page_root">
+      <plane style="_common_style_plane_transparent" id="page_container">
+        <layout_hint align="0, 0" size="960, 544" pos="0, 0" />
+
+        <!-- Top header bar (below 32px system infobar) -->
+        <plane style="_common_style_plane_transparent" id="header_plane">
+          <layout_hint align="0, 2" size="960, 64" pos="0, 240" />
+          <box style="style_box_clear" id="header_box">
+            <layout_box space="0" align="0, 0" pos="0, 0" adjust="2, 2" layout_type="2" size="0, 0" />
+            <text style="style_header_title" id="header_title">
+              <layout_hint size="760, 0" align="0, 4" adjust="0, 2" pos="0, 0" />
+            </text>
+          </box>
+          <plane style="style_header_line" id="header_line">
+            <layout_hint size="960, 2" pos="0, 0" anchor="0, 1" />
+          </plane>
+        </plane>
+
+        <!-- Main list view -->
+        <plane style="_common_style_plane_transparent" id="list_container">
+          <layout_hint align="0, 1, 0" size="960, 448, 0" pos="0, -272, 0" />
+          <list_view style="style_list_view" id="list_view">
+            <layout_hint align="0, 2, 0" size="960, 448, 0" pos="0, 0, 0" anchor="0, 2, 0" />
+          </list_view>
+        </plane>
+
+        <!-- Bottom bar -->
+        <plane style="style_bottom_bar" id="bottom_bar">
+          <layout_hint size="960, 64" align="0, 1" adjust="0, 0" pos="0, -272" />
+        </plane>
+      </plane>
+    </page>
+
+    <!-- Subpage: Manage GameOS -->
+    <page id="page_manage">
+      <plane style="_common_style_plane_transparent" id="page_container">
+        <layout_hint align="0, 0" size="960, 544" pos="0, 0" />
+        <plane style="_common_style_plane_transparent" id="header_plane">
+          <layout_hint align="0, 2" size="960, 64" pos="0, 240" />
+          <box style="style_box_clear" id="header_box">
+            <layout_box space="0" align="0, 0" pos="0, 0" adjust="2, 2" layout_type="2" size="0, 0" />
+            <text style="style_header_title" id="header_title">
+              <layout_hint size="760, 0" align="0, 4" adjust="0, 2" pos="0, 0" />
+            </text>
+          </box>
+          <plane style="style_header_line" id="header_line">
+            <layout_hint size="960, 2" pos="0, 0" anchor="0, 1" />
+          </plane>
+        </plane>
+        <plane style="_common_style_plane_transparent" id="list_container">
+          <layout_hint align="0, 1, 0" size="960, 448, 0" pos="0, -272, 0" />
+          <list_view style="style_list_view" id="list_view">
+            <layout_hint align="0, 2, 0" size="960, 448, 0" pos="0, 0, 0" anchor="0, 2, 0" />
+          </list_view>
+        </plane>
+        <plane style="style_bottom_bar" id="bottom_bar">
+          <layout_hint size="960, 64" align="0, 1" adjust="0, 0" pos="0, -272" />
+        </plane>
+        <corner_button style="_common_style_corner_bottom_left" id="corner_back" />
+      </plane>
+    </page>
+
+    <!-- Subpage: Start GameOS -->
+    <page id="page_start">
+      <plane style="_common_style_plane_transparent" id="page_container">
+        <layout_hint align="0, 0" size="960, 544" pos="0, 0" />
+        <plane style="_common_style_plane_transparent" id="header_plane">
+          <layout_hint align="0, 2" size="960, 64" pos="0, 240" />
+          <box style="style_box_clear" id="header_box">
+            <layout_box space="0" align="0, 0" pos="0, 0" adjust="2, 2" layout_type="2" size="0, 0" />
+            <text style="style_header_title" id="header_title">
+              <layout_hint size="760, 0" align="0, 4" adjust="0, 2" pos="0, 0" />
+            </text>
+          </box>
+          <plane style="style_header_line" id="header_line">
+            <layout_hint size="960, 2" pos="0, 0" anchor="0, 1" />
+          </plane>
+        </plane>
+        <plane style="_common_style_plane_transparent" id="list_container">
+          <layout_hint align="0, 1, 0" size="960, 448, 0" pos="0, -272, 0" />
+          <list_view style="style_list_view" id="list_view">
+            <layout_hint align="0, 2, 0" size="960, 448, 0" pos="0, 0, 0" anchor="0, 2, 0" />
+          </list_view>
+        </plane>
+        <plane style="style_bottom_bar" id="bottom_bar">
+          <layout_hint size="960, 64" align="0, 1" adjust="0, 0" pos="0, -272" />
+        </plane>
+        <corner_button style="_common_style_corner_bottom_left" id="corner_back" />
+      </plane>
+    </page>
+
+    <!-- Subpage: Select App -->
+    <page id="page_apps">
+      <plane style="_common_style_plane_transparent" id="page_container">
+        <layout_hint align="0, 0" size="960, 544" pos="0, 0" />
+        <plane style="_common_style_plane_transparent" id="header_plane">
+          <layout_hint align="0, 2" size="960, 64" pos="0, 240" />
+          <box style="style_box_clear" id="header_box">
+            <layout_box space="0" align="0, 0" pos="0, 0" adjust="2, 2" layout_type="2" size="0, 0" />
+            <text style="style_header_title" id="header_title">
+              <layout_hint size="760, 0" align="0, 4" adjust="0, 2" pos="0, 0" />
+            </text>
+          </box>
+          <plane style="style_header_line" id="header_line">
+            <layout_hint size="960, 2" pos="0, 0" anchor="0, 1" />
+          </plane>
+        </plane>
+        <plane style="_common_style_plane_transparent" id="list_container">
+          <layout_hint align="0, 1, 0" size="960, 448, 0" pos="0, -272, 0" />
+          <list_view style="style_list_view" id="list_view">
+            <layout_hint align="0, 2, 0" size="960, 448, 0" pos="0, 0, 0" anchor="0, 2, 0" />
+          </list_view>
+        </plane>
+        <plane style="style_bottom_bar" id="bottom_bar">
+          <layout_hint size="960, 64" align="0, 1" adjust="0, 0" pos="0, -272" />
+        </plane>
+        <corner_button style="_common_style_corner_bottom_left" id="corner_back" />
+      </plane>
+    </page>
+  </pagetable>
+
+  <templatetable>
+    <!-- Icon list row (60x60 icon + title + right value + arrow) -->
+    <template fast_open="1" id="tmpl_row_icon">
+      <list_item style="_common_style_list_item_transparent" id="item_root">
+        <layout_hint adjust="0, 0, 0" size="840, 80, 0" />
+        <button sound="_common_sound_button_enter" style="style_row_btn" id="row_btn">
+          <layout_hint size="840, 80" adjust="0, 0" pos="0, 0" />
+          <focus_hint focus_shape="3" focus_size="960, 80" />
+          <plane style="style_row_icon" id="row_icon">
+            <layout_hint size="60, 60" align="0, 0" pos="-332, 0" />
+          </plane>
+          <text style="style_row_title" id="row_title">
+            <layout_hint size="480, 0" align="1, 4" adjust="0, 2" pos="-276, 0" />
+          </text>
+          <text style="style_row_value" id="row_value">
+            <layout_hint size="180, 0" align="2, 4" adjust="0, 2" pos="316, 0" />
+          </text>
+          <plane style="style_row_arrow" id="row_arrow">
+            <layout_hint size="46, 46" align="2, 0" adjust="0, 0" pos="376, 0" />
+          </plane>
+        </button>
+      </list_item>
+    </template>
+
+    <!-- Subpage list row (title + optional right value and arrow) -->
+    <template fast_open="1" id="tmpl_row_plain">
+      <list_item style="_common_style_list_item_transparent" id="item_root">
+        <layout_hint adjust="0, 0, 0" size="840, 80, 0" />
+        <button sound="_common_sound_button_enter" style="style_row_btn" id="row_btn">
+          <layout_hint size="840, 80" adjust="0, 0" pos="0, 0" />
+          <focus_hint focus_shape="3" focus_size="960, 80" />
+          <text style="style_row_title" id="row_title">
+            <layout_hint size="440, 0" align="1, 4" adjust="0, 2" pos="-362, 0" />
+          </text>
+          <text style="style_row_value" id="row_value">
+            <layout_hint size="260, 0" align="2, 4" adjust="0, 2" pos="316, 0" />
+          </text>
+          <plane style="style_row_arrow" id="row_arrow">
+            <layout_hint size="46, 46" align="2, 0" adjust="0, 0" pos="376, 0" />
+          </plane>
+        </button>
+      </list_item>
+    </template>
+
+    <!-- Application list row (60x60 icon + single-line title) -->
+    <template fast_open="1" id="tmpl_row_app">
+      <list_item style="_common_style_list_item_transparent" id="item_root">
+        <layout_hint adjust="0, 0, 0" size="840, 80, 0" />
+        <button sound="_common_sound_button_enter" style="style_row_btn" id="row_btn">
+          <layout_hint size="840, 80" adjust="0, 0" pos="0, 0" />
+          <focus_hint focus_shape="3" focus_size="960, 80" />
+          <plane style="style_row_icon" id="row_icon">
+            <layout_hint size="60, 60" align="0, 0" pos="-332, 0" />
+          </plane>
+          <text style="style_row_title" id="row_title">
+            <layout_hint size="640, 0" align="1, 4" adjust="0, 2" pos="-276, 0" />
+          </text>
+        </button>
+      </list_item>
+    </template>
+
+    <!-- Bottom spacer so the last row clears the bottom bar -->
+    <template fast_open="1" id="tmpl_row_spacer">
+      <list_item style="_common_style_list_item_transparent" id="item_root">
+        <layout_hint adjust="0, 0, 0" size="840, 64, 0" />
+      </list_item>
+    </template>
+
+    <!-- Full-screen dim overlay behind native STYLE1 popup selection sheet -->
+    <template fast_open="1" id="tmpl_popup_dim">
+      <plane style="style_popup_dim" id="popup_dim">
+        <layout_hint align="0, 0" size="960, 544" pos="0, 0" />
+      </plane>
+    </template>
+
+    <!-- Selection row inside native STYLE1 popup list sheet (500x70, 56x56 left checkmark) -->
+    <template fast_open="1" id="tmpl_popup_item">
+      <list_item style="_common_style_list_item_transparent" id="item_root">
+        <layout_hint adjust="0, 0, 0" size="500, 70, 0" />
+        <button sound="_common_sound_button_enter" style="style_popup_btn" id="popup_btn">
+          <layout_hint size="500, 70" adjust="0, 0" pos="0, 0" />
+          <focus_hint focus_shape="3" focus_size="500, 70" />
+          <plane style="style_popup_check" id="popup_check">
+            <layout_hint size="56, 56" align="0, 0" pos="-216, 0" />
+          </plane>
+        </button>
+      </list_item>
+    </template>
+  </templatetable>
+
+  <styletable>
+    <style_plane id="style_bg" planeobj="po_bg">
+      <planeobj id="po_bg" texture0="tex_bg" reduce_transparency="1" />
+    </style_plane>
+
+    <style_plane id="style_header_line" planeobj="po_hl">
+      <planeobj id="po_hl" texture0="tex_header_line" />
+    </style_plane>
+
+    <style_plane id="style_bottom_bar" planeobj="po_bb">
+      <planeobj id="po_bb" texture0="tex_bottom_bar" />
+    </style_plane>
+
+    <style_plane id="style_row_icon" color="1, 1, 1, 1" />
+
+    <!-- Submenu arrow texture -->
+    <style_plane id="style_row_arrow" planeobj="po_arw">
+      <planeobj id="po_arw" texture0="tex_arrow" />
+    </style_plane>
+
+    <style_box id="style_box_clear" color="0, 0, 0, 0" />
+
+    <style_list_view id="style_list_view" color="0, 0, 0, 0" sbar_v_margin="6, 6, 9" />
+
+    <style_text id="style_header_title" textobj="to_hdr">
+      <textobj id="to_hdr" font_size="32" bold="1" align_x="1" align_y="1" color="1, 1, 1, 1" ellipsis="1" />
+    </style_text>
+
+    <style_text id="style_row_title" textobj="to_rt">
+      <textobj id="to_rt" font_size="28" bold="1" color="1, 1, 1, 1" max_line_count="1" ellipsis="1" />
+    </style_text>
+
+    <style_text id="style_row_value" textobj="to_rv">
+      <textobj id="to_rv" font_size="20" bold="1" color="1, 1, 1, 0.9" align_x="2" text_align="2" max_line_count="1" ellipsis="1" />
+    </style_text>
+
+    <!-- Row button style (hairline background + additive focus glow) -->
+    <style_button id="style_row_btn" bg_obj="po_rbg" glow_obj="po_rglow">
+      <planeobj id="po_rbg" texture0="tex_row_bg" />
+      <planeobj id="po_rglow" texture0="tex_row_glow" blend="2" />
+    </style_button>
+
+    <style_plane id="style_popup_dim" color="0, 0, 0, 0.35" />
+
+    <style_plane id="style_popup_check" planeobj="po_pchk">
+      <planeobj id="po_pchk" texture0="tex_popup_check" />
+    </style_plane>
+
+    <style_button id="style_popup_btn" left_margin="68" right_margin="24" bg_obj="po_pbg" glow_obj="po_pglow" label_obj="to_plbl">
+      <planeobj id="po_pbg" color="0, 0, 0, 0" />
+      <planeobj id="po_pglow" texture0="tex_popup_glow" blend="2" />
+      <textobj id="to_plbl" font_size="24" bold="1" align_x="0" align_y="1" color="1, 1, 1, 1" max_line_count="1" ellipsis="1" shadow="1" />
+    </style_button>
+  </styletable>
+
+  <texturetable>
+    <texture id="tex_bg" src="texture/tex_bg.gim" type="texture/gim" compress="on" />
+    <texture id="tex_header_line" src="texture/tex_header_line.gim" type="texture/gim" compress="on" />
+    <texture id="tex_bottom_bar" src="texture/tex_bottom_bar.gim" type="texture/gim" compress="on" div_mode="3x3" div_ratio_h="0.47" div_ratio_v="0.33" margin_v="1" />
+    <texture id="tex_row_bg" src="texture/tex_row_bg.gim" type="texture/gim" compress="on" div_mode="3x1" div_ratio_h="0.49" margin_h="1" margin_v="1" />
+    <texture id="tex_row_glow" src="texture/tex_row_glow.gim" type="texture/gim" compress="on" div_mode="3x1" div_ratio_h="0.49" margin_h="1" margin_v="1" />
+    <texture id="tex_icon_manage" src="texture/tex_icon_manage.gim" type="texture/gim" compress="on" />
+    <texture id="tex_icon_start" src="texture/tex_icon_start.gim" type="texture/gim" compress="on" />
+    <texture id="tex_arrow" src="texture/tex_arrow.gim" type="texture/gim" compress="on" />
+    <texture id="tex_popup_check" src="texture/tex_popup_check.gim" type="texture/gim" compress="on" />
+    <texture id="tex_popup_glow" src="texture/tex_popup_glow.gim" type="texture/gim" compress="on" div_mode="3x1" div_ratio_h="0.49" />
+  </texturetable>
+</resource>

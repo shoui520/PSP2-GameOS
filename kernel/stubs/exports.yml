@@ -1,0 +1,348 @@
+GameosStubs:
+  attributes: 7
+  version:
+    major: 1
+    minor: 0
+  main:
+    start: module_start
+    stop: module_stop
+  libraries:
+    SceAudioInForDriver:
+      syscall: false
+      version: 1
+      nid: 0x60928C22
+      functions:
+        - stub_audioin_005a2a31: 0x005A2A31
+        - stub_audioin_197caa1b: 0x197CAA1B
+        - stub_audioin_3d164387: 0x3D164387
+        - stub_audioin_3ec79053: 0x3EC79053
+        - stub_audioin_44a497f8: 0x44A497F8
+        - stub_audioin_e4042f6f: 0xE4042F6F
+    SceBtForDriver:
+      syscall: false
+      version: 1
+      nid: 0xD48CA62D
+      functions:
+        - stub_bt_120ac1f7: 0x120AC1F7
+        - stub_bt_47f19727: 0x47F19727
+        - stub_bt_50710281: 0x50710281
+        - stub_bt_5abb9a9d: 0x5ABB9A9D
+        - stub_bt_7689da3d: 0x7689DA3D
+        - stub_bt_8d47cabd: 0x8D47CABD
+        - stub_bt_c9c70056: 0xC9C70056
+        - stub_bt_cae5a9f3: 0xCAE5A9F3
+        - stub_bt_cd7c0492: 0xCD7C0492
+        - stub_bt_da20dcc8: 0xDA20DCC8
+        - stub_bt_e9936446: 0xE9936446
+        - stub_bt_ec5f8519: 0xEC5F8519
+        - stub_bt_f86d25e2: 0xF86D25E2
+    SceCameraForDriver:
+      syscall: false
+      version: 1
+      nid: 0xBCBC1F4A
+      functions:
+        - stub_camera_e81eade1: 0xE81EADE1
+        - stub_camera_eb1cc2ca: 0xEB1CC2CA
+    SceCompatForDriver:
+      syscall: false
+      version: 1
+      nid: 0x7CFA62CD
+      functions:
+        - stub_compat_6ebd9e01: 0x6EBD9E01
+    SceCoredumpForDriver:
+      syscall: false
+      version: 1
+      nid: 0xA351714A
+      functions:
+        - stub_coredump_097aa37d: 0x097AA37D
+        - stub_coredump_340856f7: 0x340856F7
+        - stub_coredump_a7d214a7: 0xA7D214A7
+        - stub_coredump_07185515: 0x07185515
+        - stub_coredump_0c10313f: 0x0C10313F
+        - stub_coredump_2964ad0a: 0x2964AD0A
+        - stub_coredump_65aa4991: 0x65AA4991
+        - stub_coredump_7c8120c5: 0x7C8120C5
+        - stub_coredump_9336009b: 0x9336009B
+        - stub_coredump_95402bf3: 0x95402BF3
+        - stub_coredump_ad070837: 0xAD070837
+        - stub_coredump_ae2c2793: 0xAE2C2793
+        - stub_coredump_c90f61af: 0xC90F61AF
+        - stub_coredump_df17420a: 0xDF17420A
+        - stub_coredump_e1bcbe8f: 0xE1BCBE8F
+        - stub_coredump_fb7aebfe: 0xFB7AEBFE
+    SceHidForDriver:
+      syscall: false
+      version: 1
+      nid: 0xB6000991
+      functions:
+        - stub_hid_0b7d27cf: 0x0B7D27CF
+    GameosStubsForKernel:
+      syscall: false
+      version: 1
+      nid: 0x474D5354
+      functions:
+        - gameosStubsRegisterCrashHandler: 0x1A2B3C4D
+    GameosRuntime:
+      syscall: true
+      version: 1
+      nid: 0x474D5254
+      functions:
+        - gameosRuntimeGetVersion: 0x474D5201
+    SceAudioIn:
+      syscall: true
+      version: 1
+      nid: 0xF8DC61A3
+      functions:
+        - stub_audioin_u_08105392: 0x08105392
+        - stub_audioin_u_0f34dd73: 0x0F34DD73
+        - stub_audioin_u_1dfe7698: 0x1DFE7698
+        - stub_audioin_u_2f940377: 0x2F940377
+        - stub_audioin_u_343e8251: 0x343E8251
+        - stub_audioin_u_39b50dc1: 0x39B50DC1
+        - stub_audioin_u_3a61b8c4: 0x3A61B8C4
+        - stub_audioin_u_566ac433: 0x566AC433
+        - stub_audioin_u_638add2d: 0x638ADD2D
+        - stub_audioin_u_86118097: 0x86118097
+        - stub_audioin_u_a0eb852f: 0xA0EB852F
+        - stub_audioin_u_c6962e84: 0xC6962E84
+    SceBt:
+      syscall: true
+      version: 1
+      nid: 0x9785DB68
+      functions:
+        - stub_bt_u_01000531: 0x01000531
+        - stub_bt_u_0dadd51a: 0x0DADD51A
+        - stub_bt_u_112a61ac: 0x112A61AC
+        - stub_bt_u_12cd34cc: 0x12CD34CC
+        - stub_bt_u_18286fff: 0x18286FFF
+        - stub_bt_u_1fba44de: 0x1FBA44DE
+        - stub_bt_u_26bac23d: 0x26BAC23D
+        - stub_bt_u_26f68b2f: 0x26F68B2F
+        - stub_bt_u_2badf3a9: 0x2BADF3A9
+        - stub_bt_u_32da3573: 0x32DA3573
+        - stub_bt_u_3679d50f: 0x3679D50F
+        - stub_bt_u_376de456: 0x376DE456
+        - stub_bt_u_3ce546c2: 0x3CE546C2
+        - stub_bt_u_3f353762: 0x3F353762
+        - stub_bt_u_469dd0da: 0x469DD0DA
+        - stub_bt_u_48a27f7e: 0x48A27F7E
+        - stub_bt_u_4e159a08: 0x4E159A08
+        - stub_bt_u_5f9abeae: 0x5F9ABEAE
+        - stub_bt_u_605ef71f: 0x605EF71F
+        - stub_bt_u_6fbd1e7e: 0x6FBD1E7E
+        - stub_bt_u_78855913: 0x78855913
+        - stub_bt_u_80977a26: 0x80977A26
+        - stub_bt_u_847b87a3: 0x847B87A3
+        - stub_bt_u_88b34b5b: 0x88B34B5B
+        - stub_bt_u_95614634: 0x95614634
+        - stub_bt_u_9b1f2964: 0x9B1F2964
+        - stub_bt_u_9d619f35: 0x9D619F35
+        - stub_bt_u_9f8724e7: 0x9F8724E7
+        - stub_bt_u_a23fb154: 0xA23FB154
+        - stub_bt_u_a4fd7f9a: 0xA4FD7F9A
+        - stub_bt_u_a5cddb17: 0xA5CDDB17
+        - stub_bt_u_a865a081: 0xA865A081
+        - stub_bt_u_acc959a0: 0xACC959A0
+        - stub_bt_u_b0cd46a4: 0xB0CD46A4
+        - stub_bt_u_b624cffc: 0xB624CFFC
+        - stub_bt_u_b6c9a094: 0xB6C9A094
+        - stub_bt_u_be01ace7: 0xBE01ACE7
+        - stub_bt_u_c5c7003b: 0xC5C7003B
+        - stub_bt_u_ca304973: 0xCA304973
+        - stub_bt_u_caabaac8: 0xCAABAAC8
+        - stub_bt_u_cbc4ff55: 0xCBC4FF55
+        - stub_bt_u_cef8f261: 0xCEF8F261
+        - stub_bt_u_d924787e: 0xD924787E
+        - stub_bt_u_d9b65caa: 0xD9B65CAA
+        - stub_bt_u_dd3947b9: 0xDD3947B9
+        - stub_bt_u_e15fa065: 0xE15FA065
+        - stub_bt_u_e30602a4: 0xE30602A4
+        - stub_bt_u_e423d1cc: 0xE423D1CC
+        - stub_bt_u_e4ea1e59: 0xE4EA1E59
+        - stub_bt_u_ed78eec3: 0xED78EEC3
+        - stub_bt_u_f1c4d466: 0xF1C4D466
+        - stub_bt_u_f7756c1f: 0xF7756C1F
+        - stub_bt_u_fcda0ed1: 0xFCDA0ED1
+        - stub_bt_u_ff3c57eb: 0xFF3C57EB
+    SceCamera:
+      syscall: true
+      version: 1
+      nid: 0xDA91B3ED
+      functions:
+        - stub_camera_u_04f34bee: 0x04F34BEE
+        - stub_camera_u_06a21bbb: 0x06A21BBB
+        - stub_camera_u_06d3816c: 0x06D3816C
+        - stub_camera_u_06fb2900: 0x06FB2900
+        - stub_camera_u_103a75b8: 0x103A75B8
+        - stub_camera_u_1175f477: 0x1175F477
+        - stub_camera_u_12b6ff26: 0x12B6FF26
+        - stub_camera_u_1dd9c9ce: 0x1DD9C9CE
+        - stub_camera_u_274ef751: 0x274EF751
+        - stub_camera_u_2c36d6f3: 0x2C36D6F3
+        - stub_camera_u_34ccaf85: 0x34CCAF85
+        - stub_camera_u_3a0dabbd: 0x3A0DABBD
+        - stub_camera_u_3cf630a1: 0x3CF630A1
+        - stub_camera_u_3f26233e: 0x3F26233E
+        - stub_camera_u_44f6043f: 0x44F6043F
+        - stub_camera_u_4b5405c8: 0x4B5405C8
+        - stub_camera_u_4d4514ac: 0x4D4514AC
+        - stub_camera_u_4ebd5c68: 0x4EBD5C68
+        - stub_camera_u_5fa5b1bb: 0x5FA5B1BB
+        - stub_camera_u_624f7653: 0x624F7653
+        - stub_camera_u_62aff0b8: 0x62AFF0B8
+        - stub_camera_u_75c4300b: 0x75C4300B
+        - stub_camera_u_79b5c2de: 0x79B5C2DE
+        - stub_camera_u_7e8ef3b2: 0x7E8EF3B2
+        - stub_camera_u_85d5951d: 0x85D5951D
+        - stub_camera_u_8b5e6147: 0x8B5E6147
+        - stub_camera_u_8dd1292b: 0x8DD1292B
+        - stub_camera_u_8fbe84be: 0x8FBE84BE
+        - stub_camera_u_98d71588: 0x98D71588
+        - stub_camera_u_99b5fb62: 0x99B5FB62
+        - stub_camera_u_9fdacb99: 0x9FDACB99
+        - stub_camera_u_a462f801: 0xA462F801
+        - stub_camera_u_a8feae35: 0xA8FEAE35
+        - stub_camera_u_aa72c3dc: 0xAA72C3DC
+        - stub_camera_u_ae071044: 0xAE071044
+        - stub_camera_u_cd6e1cfc: 0xCD6E1CFC
+        - stub_camera_u_d1a5bb0b: 0xD1A5BB0B
+        - stub_camera_u_dbffa1da: 0xDBFFA1DA
+        - stub_camera_u_e2ac7bce: 0xE2AC7BCE
+        - stub_camera_u_e312958a: 0xE312958A
+        - stub_camera_u_e65cfe86: 0xE65CFE86
+        - stub_camera_u_e9d2cfb1: 0xE9D2CFB1
+        - stub_camera_u_f7464216: 0xF7464216
+        - stub_camera_u_f9b79556: 0xF9B79556
+        - stub_camera_u_f9f7ca3d: 0xF9F7CA3D
+        - stub_camera_u_feb99acc: 0xFEB99ACC
+    SceCompat:
+      syscall: true
+      version: 1
+      nid: 0x0F35909D
+      functions:
+        - stub_compat_u_0cde9ec5: 0x0CDE9EC5
+        - stub_compat_u_138006a8: 0x138006A8
+        - stub_compat_u_176b2906: 0x176B2906
+        - stub_compat_u_1cd51530: 0x1CD51530
+        - stub_compat_u_2306ffed: 0x2306FFED
+        - stub_compat_u_324112ca: 0x324112CA
+        - stub_compat_u_32ba3dcf: 0x32BA3DCF
+        - stub_compat_u_456226dd: 0x456226DD
+        - stub_compat_u_6777390e: 0x6777390E
+        - stub_compat_u_714f7ed6: 0x714F7ED6
+        - stub_compat_u_73aa4871: 0x73AA4871
+        - stub_compat_u_7dcfbcce: 0x7DCFBCCE
+        - stub_compat_u_8176c238: 0x8176C238
+        - stub_compat_u_8a44206f: 0x8A44206F
+        - stub_compat_u_8ca1632d: 0x8CA1632D
+        - stub_compat_u_94aaa245: 0x94AAA245
+        - stub_compat_u_96fc2a87: 0x96FC2A87
+        - stub_compat_u_99f13e04: 0x99F13E04
+        - stub_compat_u_a073ebee: 0xA073EBEE
+        - stub_compat_u_a5039ffa: 0xA5039FFA
+        - stub_compat_u_b113dcc0: 0xB113DCC0
+        - stub_compat_u_bc0e2b4c: 0xBC0E2B4C
+        - stub_compat_u_bd177787: 0xBD177787
+        - stub_compat_u_c1e14cf5: 0xC1E14CF5
+        - stub_compat_u_cbe73ebe: 0xCBE73EBE
+        - stub_compat_u_cc02a9ff: 0xCC02A9FF
+        - stub_compat_u_d2e3370e: 0xD2E3370E
+        - stub_compat_u_d6aa36dd: 0xD6AA36DD
+        - stub_compat_u_d8b69f23: 0xD8B69F23
+        - stub_compat_u_dc9ee33a: 0xDC9EE33A
+        - stub_compat_u_dd30239e: 0xDD30239E
+        - stub_compat_u_e97c1b5f: 0xE97C1B5F
+        - stub_compat_u_ef929397: 0xEF929397
+        - stub_compat_u_fce2422f: 0xFCE2422F
+    SceHid:
+      syscall: true
+      version: 1
+      nid: 0xE23FAD62
+      functions:
+        - stub_hid_u_0d964502: 0x0D964502
+        - stub_hid_u_160b334a: 0x160B334A
+        - stub_hid_u_1c740a7a: 0x1C740A7A
+        - stub_hid_u_1e9b25e0: 0x1E9B25E0
+        - stub_hid_u_224a8ad8: 0x224A8AD8
+        - stub_hid_u_2a0d2f54: 0x2A0D2F54
+        - stub_hid_u_34bdface: 0x34BDFACE
+        - stub_hid_u_3e005e5b: 0x3E005E5B
+        - stub_hid_u_55f64676: 0x55F64676
+        - stub_hid_u_5d727742: 0x5D727742
+        - stub_hid_u_5d836bc5: 0x5D836BC5
+        - stub_hid_u_67c01c34: 0x67C01C34
+        - stub_hid_u_743a066f: 0x743A066F
+        - stub_hid_u_792c1505: 0x792C1505
+        - stub_hid_u_7e52acf1: 0x7E52ACF1
+        - stub_hid_u_8068d61e: 0x8068D61E
+        - stub_hid_u_83b7b1d5: 0x83B7B1D5
+        - stub_hid_u_90c5cb0a: 0x90C5CB0A
+        - stub_hid_u_91f5d4be: 0x91F5D4BE
+        - stub_hid_u_983af9e8: 0x983AF9E8
+        - stub_hid_u_ac591b15: 0xAC591B15
+        - stub_hid_u_b9e89914: 0xB9E89914
+        - stub_hid_u_bdecbdc0: 0xBDECBDC0
+        - stub_hid_u_be5992ca: 0xBE5992CA
+        - stub_hid_u_c54bddb1: 0xC54BDDB1
+        - stub_hid_u_c9e35b47: 0xC9E35B47
+        - stub_hid_u_cda9d24c: 0xCDA9D24C
+        - stub_hid_u_f73c5fba: 0xF73C5FBA
+    SceMtpIf:
+      syscall: true
+      version: 1
+      nid: 0x5EFA4138
+      functions:
+        - stub_mtpif_u_1624280e: 0x1624280E
+        - stub_mtpif_u_1e0156be: 0x1E0156BE
+        - stub_mtpif_u_315fde8e: 0x315FDE8E
+        - stub_mtpif_u_352f61b9: 0x352F61B9
+        - stub_mtpif_u_468b6e3e: 0x468B6E3E
+        - stub_mtpif_u_695b0de4: 0x695B0DE4
+        - stub_mtpif_u_6edb6fb4: 0x6EDB6FB4
+        - stub_mtpif_u_80d1ca60: 0x80D1CA60
+        - stub_mtpif_u_87cc6686: 0x87CC6686
+        - stub_mtpif_u_a9c97661: 0xA9C97661
+        - stub_mtpif_u_c0cfa3bc: 0xC0CFA3BC
+        - stub_mtpif_u_c5327cac: 0xC5327CAC
+        - stub_mtpif_u_d3c974d9: 0xD3C974D9
+        - stub_mtpif_u_dd08ca01: 0xDD08CA01
+        - stub_mtpif_u_e3c33379: 0xE3C33379
+    SceUdcd:
+      syscall: true
+      version: 1
+      nid: 0xA84BDE8A
+      functions:
+        - stub_udcd_u_59effaf1: 0x59EFFAF1
+        - stub_udcd_u_701c87cf: 0x701C87CF
+        - stub_udcd_u_99b3da5d: 0x99B3DA5D
+        - stub_udcd_u_a7070093: 0xA7070093
+        - stub_udcd_u_c3fba889: 0xC3FBA889
+        - stub_udcd_u_f1a3690b: 0xF1A3690B
+        - stub_udcd_u_fcd31220: 0xFCD31220
+        - stub_udcd_u_fcd876fb: 0xFCD876FB
+    SceUsbServ:
+      syscall: true
+      version: 1
+      nid: 0xDA3C0EF0
+      functions:
+        - stub_usbserv_u_154246a9: 0x154246A9
+        - stub_usbserv_u_b33aa2eb: 0xB33AA2EB
+    SceUsbstorVStor:
+      syscall: true
+      version: 1
+      nid: 0x17F294B9
+      functions:
+        - stub_usbstorvstor_u_0fd67059: 0x0FD67059
+        - stub_usbstorvstor_u_14455c20: 0x14455C20
+        - stub_usbstorvstor_u_8c9f93ab: 0x8C9F93AB
+        - stub_usbstorvstor_u_b606f1af: 0xB606F1AF
+    SceWlan:
+      syscall: true
+      version: 1
+      nid: 0x22821EA3
+      functions:
+        - stub_wlan_u_18e6afb2: 0x18E6AFB2
+        - stub_wlan_u_70af9bd6: 0x70AF9BD6
+        - stub_wlan_u_826dc04f: 0x826DC04F
+        - stub_wlan_u_aa2e46f6: 0xAA2E46F6
+        - stub_wlan_u_dbe8aef2: 0xDBE8AEF2

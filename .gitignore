@@ -1,0 +1,29 @@
+# Build outputs
+/build/
+/dist/
+*.o
+*.obj
+*.a
+*.elf
+*.velf
+*.bin
+*.skprx
+*.suprx
+*.self
+*.vpk
+*.rco
+
+# Local workstation overrides
+/local.mk
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Editor / OS clutter
+.DS_Store
+*.swp
+*.swo
+*~
+.vscode/
+.idea/

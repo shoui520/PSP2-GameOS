@@ -1,0 +1,25 @@
+version: 2
+firmware: 3.65
+modules:
+  ScePaf:
+    nid: 0x00000000
+    libraries:
+      ScePafWidget:
+        kernel: false
+        nid: 0x073F8C68
+        functions:
+          pafWidgetSetFocus: 0x6A9532CE
+          pafWidgetSetDirectKey: 0x21125870
+          pafWidgetSetModal: 0x42C5A4D4
+          pafWidgetSetDestroyTimer: 0x5A9793B0
+  SceCommonGuiDialog:
+    nid: 0x00000000
+    libraries:
+      SceCommonGuiDialog:
+        kernel: false
+        nid: 0x4B4AAE97
+        functions:
+          SceCommonGuiDialog_6CE14F66: 0x6CE14F66
+          SceCommonGuiDialog_BC311DC0: 0xBC311DC0
+          SceCommonGuiDialog_01702008: 0x01702008
+          SceCommonGuiDialog_273A476A: 0x273A476A

@@ -1,0 +1,53 @@
+#
+# PS Vita GameOS boot configuration - Networking profile (3.65-CEX)
+#
+
+load    ur0:gameos/gameos_stubs.skprx
+
+load    ur0:gameos/kd/clockgen.skprx
+load    ur0:gameos/kd/idstorage.skprx
+
+load    ur0:gameos/kd/ctrl.skprx
+load    ur0:gameos/kd/touch.skprx
+load    ur0:gameos/kd/motion.skprx
+if AU_CODEC_IC_CONEXANT
+load    ur0:gameos/kd/codec_cx.skprx
+else
+load    ur0:gameos/kd/codec.skprx
+endif
+load    ur0:gameos/kd/audio.skprx
+load    ur0:gameos/kd/hpremote.skprx
+load    ur0:gameos/kd/power.skprx
+
+load    ur0:gameos/kd/post_ss_mgr.skprx
+load    ur0:gameos/kd/regmgr.skprx
+
+if USB_ENUM_WAKEUP
+load    os0:kd/enum_wakeup.skprx
+else
+
+load    ur0:gameos/kd/vnz_wrapper.skprx
+load    ur0:gameos/kd/error.skprx
+load    ur0:gameos/kd/npdrm.skprx
+load    ur0:gameos/kd/ulobjmgr.skprx
+
+load    ur0:gameos/kd/avcodec.skprx
+load    ur0:gameos/kd/ngs.skprx
+
+load    ur0:gameos/kd/gpu_es4.skprx
+load    ur0:gameos/kd/gpuinit_es4.skprx
+
+load    ur0:gameos/kd/av_config.skprx
+load    ur0:gameos/kd/fios2.skprx
+load    ur0:gameos/kd/pfsmgr.skprx
+load    ur0:gameos/appmgr.skprx
+
+load    ur0:gameos/kd/net_ps.skprx
+load    ur0:gameos/kd/sysmodule_net.skprx
+load    ur0:gameos/kd/vshbridge.skprx
+
+- load  ur0:gameos/taihen.skprx
+- load  ur0:gameos/gameos.skprx
+
+endif
+end

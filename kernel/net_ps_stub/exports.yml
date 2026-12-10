@@ -1,0 +1,48 @@
+GameosNetPsStub:
+  attributes: 7
+  version:
+    major: 1
+    minor: 0
+  main:
+    start: module_start
+    stop: module_stop
+  libraries:
+    SceNetPsForSyscalls:
+      syscall: true
+      version: 1
+      nid: 0x2CBED2C6
+      functions:
+        - stub_netps_10de34ea: 0x10DE34EA
+        - stub_netps_144c9758: 0x144C9758
+        - stub_netps_14a4de52: 0x14A4DE52
+        - stub_netps_1ebc2e28: 0x1EBC2E28
+        - stub_netps_263e52fd: 0x263E52FD
+        - stub_netps_267f1ef9: 0x267F1EF9
+        - stub_netps_310f0725: 0x310F0725
+        - stub_netps_32c1ae45: 0x32C1AE45
+        - stub_netps_39796c01: 0x39796C01
+        - stub_netps_3cbe7071: 0x3CBE7071
+        - stub_netps_3d7495b0: 0x3D7495B0
+        - stub_netps_3fc34171: 0x3FC34171
+        - stub_netps_45eaad89: 0x45EAAD89
+        - stub_netps_5cd20b54: 0x5CD20B54
+        - stub_netps_6aa945d9: 0x6AA945D9
+        - stub_netps_75e82300: 0x75E82300
+        - stub_netps_81a120be: 0x81A120BE
+        - stub_netps_854afb6f: 0x854AFB6F
+        - stub_netps_878274ce: 0x878274CE
+        - stub_netps_8c3fbc87: 0x8C3FBC87
+        - stub_netps_94c3ae47: 0x94C3AE47
+        - stub_netps_a4014519: 0xA4014519
+        - stub_netps_a7064c2c: 0xA7064C2C
+        - stub_netps_a98aef04: 0xA98AEF04
+        - stub_netps_aec6be5d: 0xAEC6BE5D
+        - stub_netps_aeeb7ca0: 0xAEEB7CA0
+        - stub_netps_b518a2de: 0xB518A2DE
+        - stub_netps_bc472dc5: 0xBC472DC5
+        - stub_netps_bd7b0213: 0xBD7B0213
+        - stub_netps_df30be68: 0xDF30BE68
+        - stub_netps_ea0c1b71: 0xEA0C1B71
+        - stub_netps_f7748e56: 0xF7748E56
+        - stub_netps_f9203b48: 0xF9203B48
+        - stub_netps_f933d6fc: 0xF933D6FC
