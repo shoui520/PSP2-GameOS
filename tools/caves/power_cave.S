@@ -3,6 +3,8 @@
  * power_cave.S - Thumb-2 cave for 3.65-CEX bootimage/power.elf
  * (appended at seg0+0xa9a0).
  *
+ * Copyright (C) 2026 shoui520
+ *
  * Entered via b.w from 0x810030ee inside scePowerSetArmClockFrequency(),
  * immediately after `cmp.w r5, #444` (r5 = requested frequency in MHz).
  *

@@ -3,6 +3,8 @@
  * sdif_cave.S - Position-independent Thumb-2 Enso-safe MBR block 0 -> block 1
  * redirect cave for 3.65-CEX os0:kd/sdif.elf (appended at seg0+0xbce0).
  *
+ * Copyright (C) 2026 shoui520
+ *
  * Hooks sceMmcReadSector (0x81003e7c):
  *   r0 = SdifMmcContext *part
  *   r1 = unsigned int sector

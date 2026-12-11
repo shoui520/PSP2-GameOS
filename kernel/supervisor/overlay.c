@@ -1,4 +1,9 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * GameOS kernel display overlay, OSD menu, and input hijacking
+ *
+ * Copyright (C) 2026 shoui520
+ */
 
 #include <stdarg.h>
 #include <stddef.h>
@@ -14,47 +19,94 @@
 #include "overlay.h"
 
 enum {
-	HUD_W           = 252,
-	HUD_H           = 94,
-	HUD_X           = 10,
-	HUD_Y           = 10,
-
-	OSD_W           = 236,
-	OSD_H           = 30,
-	OSD_TOP_MIN_W   = 760,
-
-	VOL_MAX_STEPS   = 30,
-	VOL_AVLS_MAX    = 21,
-	VOL_DEFAULT     = 21,
-
-	/* native SceShell Quick Menu (impose_psmenu.cpp) brightness scale */
-	BRT_LEGACY_MAX  = 20,
-	BRT_MIN         = 21,
-	BRT_SPAN        = 65515,
-	BRT_MAX_DEFAULT = 65536,
-	BRT_KEY_STEP    = 4094,
-	BRT_SNAP_MARGIN = 512,
-	BRT_SEGMENTS    = 16,
-
-	EXIT_W          = 320,
-	EXIT_H          = 56,
-
-	CORNER_R        = 6,
-
-	FB_MIN_W        = 320,
-	FB_MIN_H        = 200,
-	MAX_KERNEL_MODS = 96,
-	MODLIST_ALL     = 0xFF,
-
-	OVERLAY_PRIO    = 0x3C,
-	OVERLAY_STACK   = 0x3000,
-
-	HUD_PIXELS      = HUD_W * HUD_H,
-	OSD_PIXELS      = OSD_W * OSD_H,
-	EXIT_PIXELS     = EXIT_W * EXIT_H,
+	OVERLAY_OK           =  0,
+	OVERLAY_ERR_NO_MEM   = -1,
 };
 
-#define TOTAL_BUF_BYTES			(((uint32_t)HUD_PIXELS * 2u + (uint32_t)OSD_PIXELS * 2u + (uint32_t)EXIT_PIXELS) * 4u)
+enum {
+	HUD_W                = 252,
+	HUD_H                = 94,
+	HUD_X                = 10,
+	HUD_Y                = 10,
+
+	OSD_W                = 264,
+	OSD_H                = 30,
+	OSD_TOP_MIN_W        = 760,
+
+	MENU_W               = 296,
+	MENU_H               = 196,
+	MENU_HEADER_H        = 28,
+	MENU_ROW_Y0          = 34,
+	MENU_ROW_H           = 22,
+	MENU_ROW_STEP        = 26,
+	MENU_FOOTER_DIV_Y    = 166,
+	MENU_FOOTER_TEXT_Y   = 173,
+	MENU_BRT_SEGMENTS    = 12,
+	MENU_SAVE_SLOT_MIN   = 1,
+	MENU_SAVE_SLOT_MAX   = 4,
+
+	CONFIRM_BTN_W        = 96,
+	CONFIRM_BTN_H        = 26,
+	CONFIRM_BTN_GAP      = 24,
+	CONFIRM_BTN_Y        = 118,
+	CONFIRM_BTN_YES_X    = (MENU_W - (CONFIRM_BTN_W * 2 + CONFIRM_BTN_GAP)) / 2,
+	CONFIRM_BTN_NO_X     = CONFIRM_BTN_YES_X + CONFIRM_BTN_W + CONFIRM_BTN_GAP,
+
+	EXIT_W               = 320,
+	EXIT_H               = 56,
+
+	VOL_MAX_STEPS        = 30,
+	VOL_AVLS_MAX         = 21,
+	VOL_DEFAULT          = 21,
+
+	/* native SceShell Quick Menu (impose_psmenu.cpp) brightness scale */
+	BRT_LEGACY_MAX       = 20,
+	BRT_MIN              = 21,
+	BRT_SPAN             = 65515,
+	BRT_MAX_DEFAULT      = 65536,
+	BRT_KEY_STEP         = 4094,
+	BRT_SNAP_MARGIN      = 512,
+	BRT_SEGMENTS         = 16,
+
+	CORNER_R             = 6,
+
+	FB_MIN_W             = 320,
+	FB_MIN_H             = 200,
+	MAX_KERNEL_MODS      = 96,
+	MODLIST_ALL          = 0xFF,
+
+	OVERLAY_PRIO         = 0x3C,
+	OVERLAY_STACK        = 0x3000,
+
+	TOUCH_PORT_FRONT     = 0,
+	TOUCH_PORT_BACK      = 1,
+
+	HUD_PIXELS           = HUD_W * HUD_H,
+	OSD_PIXELS           = OSD_W * OSD_H,
+	MENU_PIXELS          = MENU_W * MENU_H,
+	EXIT_PIXELS          = EXIT_W * EXIT_H,
+};
+
+typedef enum {
+	MENU_ITEM_RESUME     = 0,
+	MENU_ITEM_SAVE_STATE = 1,
+	MENU_ITEM_HUD        = 2,
+	MENU_ITEM_BRIGHTNESS = 3,
+	MENU_ITEM_EXIT       = 4,
+	MENU_ITEM_COUNT      = 5,
+} MenuItem;
+
+typedef enum {
+	HIJACK_IDLE          = 0,
+	HIJACK_ACTIVE        = 1,
+	HIJACK_RELEASING     = 2,
+} InputHijackState;
+
+#define TOTAL_BUF_BYTES			( \
+	((uint32_t)HUD_PIXELS  * 2u + \
+	 (uint32_t)OSD_PIXELS  * 2u + \
+	 (uint32_t)MENU_PIXELS * 3u + \
+	 (uint32_t)EXIT_PIXELS) * 4u)
 #define TOTAL_BUF_ALLOC			((TOTAL_BUF_BYTES + 0xFFFu) & ~0xFFFu)
 
 #define KMEM_TYPE_RW			0x1020D006u	/* SCE_KERNEL_MEMBLOCK_TYPE_KERNEL_RW */
@@ -66,14 +118,29 @@ enum {
 #define INVALID_UID				(-1)
 #define PID_CURRENT				(-1)
 
+/* buttons that must not trigger a standalone PS menu toggle */
+#define PS_MODIFIER_MASK		( \
+	SCE_CTRL_LTRIGGER | SCE_CTRL_SELECT | SCE_CTRL_START | SCE_CTRL_POWER)
+
+/* buttons waited to release before handing input back to the game */
+#define MENU_RELEASE_MASK		( \
+	SCE_CTRL_CROSS  | SCE_CTRL_CIRCLE | GAMEOS_CTRL_PSBUTTON | \
+	SCE_CTRL_UP     | SCE_CTRL_DOWN   | SCE_CTRL_LEFT | SCE_CTRL_RIGHT | \
+	SCE_CTRL_START  | SCE_CTRL_SELECT)
+
 /* polling, metrics, and OSD timings (microseconds) */
-#define POLL_INTERVAL_US		25000u
+#define POLL_INTERVAL_US		20000u
 #define METRICS_INTERVAL_US		500000u
 #define VOL_REPEAT_DELAY_US		550000u
 #define VOL_REPEAT_RATE_US		100000u
 #define VOL_MUTE_HOLD_US		800000u
 #define BRT_REPEAT_DELAY_US		450000u
 #define BRT_REPEAT_RATE_US		100000u
+#define MENU_REPEAT_DELAY_US	320000u
+#define MENU_REPEAT_RATE_US		110000u
+#define MENU_RELEASE_TIMEOUT_US	600000u
+#define MENU_STATUS_TIMEOUT_US	3000000u
+#define STATIC_FB_GRACE_US		60000ULL
 #define OSD_TIMEOUT_US			2000000u
 #define FPS_WINDOW_US			250000u
 #define FPS_DECAY_US			1000000ULL
@@ -89,32 +156,36 @@ enum {
 };
 
 enum {
-	BRT_INPUT_NONE =  0,
-	BRT_INPUT_UP   =  1,
-	BRT_INPUT_DOWN = -1,
+	DIR_INPUT_NONE =  0,
+	DIR_INPUT_POS  =  1,
+	DIR_INPUT_NEG  = -1,
 };
 
 #define RGBA(r, g, b, a) \
 	((uint32_t)(r) | ((uint32_t)(g) << 8) | ((uint32_t)(b) << 16) | ((uint32_t)(a) << 24))
 
-#define COL_BG			RGBA( 14,  18,  24, 255)
-#define COL_BORDER		RGBA( 46,  58,  76, 255)
-#define COL_DIVIDER		RGBA( 36,  48,  64, 255)
-#define COL_TEXT		RGBA(238, 244, 255, 255)
-#define COL_MUTED		RGBA(140, 156, 180, 255)
-#define COL_CYAN		RGBA(110, 198, 255, 255)
-#define COL_MINT		RGBA(124, 212, 160, 255)
-#define COL_VIOLET		RGBA(184, 152, 255, 255)
-#define COL_BAR_TRACK	RGBA( 28,  36,  48, 255)
-#define COL_BAR_BORDER	RGBA( 52,  66,  86, 255)
-#define COL_VOL_ACTIVE	RGBA( 76, 201, 240, 255)
-#define COL_VOL_AVLS	RGBA(245, 166,  35, 255)
-#define COL_BRT_ACTIVE	RGBA(250, 204,  72, 255)
-#define COL_OSD_DIM		RGBA( 38,  48,  64, 255)
-#define COL_OSD_LOCKED	RGBA( 24,  28,  36, 255)
-#define COL_RED			RGBA(244,  78,  86, 255)
-#define COL_YELLOW		RGBA(246, 204,  70, 255)
-#define COL_GREEN		RGBA( 74, 222, 128, 255)
+#define COL_BG				RGBA( 14,  18,  24, 255)
+#define COL_MENU_HEADER		RGBA( 20,  27,  38, 255)
+#define COL_MENU_SEL_BG		RGBA( 28,  48,  72, 255)
+#define COL_MENU_SEL_BORDER	RGBA( 66, 122, 178, 255)
+#define COL_BORDER			RGBA( 46,  58,  76, 255)
+#define COL_DIVIDER			RGBA( 36,  48,  64, 255)
+#define COL_TEXT			RGBA(238, 244, 255, 255)
+#define COL_MUTED			RGBA(140, 156, 180, 255)
+#define COL_CYAN			RGBA(110, 198, 255, 255)
+#define COL_MINT			RGBA(124, 212, 160, 255)
+#define COL_VIOLET			RGBA(184, 152, 255, 255)
+#define COL_BAR_TRACK		RGBA( 28,  36,  48, 255)
+#define COL_BAR_BORDER		RGBA( 52,  66,  86, 255)
+#define COL_VOL_ACTIVE		RGBA( 76, 201, 240, 255)
+#define COL_VOL_AVLS		RGBA(245, 166,  35, 255)
+#define COL_BRT_ACTIVE		RGBA(250, 204,  72, 255)
+#define COL_OSD_DIM			RGBA( 38,  48,  64, 255)
+#define COL_OSD_LOCKED		RGBA( 24,  28,  36, 255)
+#define COL_RED				RGBA(244,  78,  86, 255)
+#define COL_RED_SOFT		RGBA(228, 134, 140, 255)
+#define COL_YELLOW			RGBA(246, 204,  70, 255)
+#define COL_GREEN			RGBA( 74, 222, 128, 255)
 
 static const uint8_t s_corner_inset[CORNER_R] = { 5, 3, 2, 1, 1, 0 };
 
@@ -130,57 +201,85 @@ static avcfg_set_vol_fn        g_av_set_vol        = NULL;
 static avcfg_mute_on_fn        g_av_mute_on        = NULL;
 static avcfg_write_reg_vol_fn  g_av_write_reg_vol  = NULL;
 
-static SceUID             g_buf_uid         = INVALID_UID;
-static uint32_t          *g_hud_buf[2]      = { NULL, NULL };
-static uint32_t          *g_osd_buf[2]      = { NULL, NULL };
-static uint32_t          *g_exit_buf        = NULL;
-static volatile int       g_hud_front       = 0;
-static volatile int       g_osd_front       = 0;
+static SceUID                   g_buf_uid          = INVALID_UID;
+static uint32_t                *g_hud_buf[2]       = { NULL, NULL };
+static uint32_t                *g_osd_buf[2]       = { NULL, NULL };
+static uint32_t                *g_menu_buf[2]      = { NULL, NULL };
+static uint32_t                *g_menu_save_buf    = NULL;
+static uint32_t                *g_exit_buf         = NULL;
+static volatile int             g_hud_front        = 0;
+static volatile int             g_osd_front        = 0;
+static volatile int             g_menu_front       = 0;
 
-static volatile int       g_hud_visible     = 0;
-static volatile int       g_osd_visible     = 0;
-static volatile int       g_exiting_visible = 0;
-static volatile int       g_running         = 0;
-static int                g_primary_head    = 0;
-static int                g_is_12h          = 0;
-static SceDisplayFrameBuf g_last_fb;
-static volatile int       g_last_fb_valid   = 0;
+static volatile int             g_hud_visible      = 0;
+static volatile int             g_osd_visible      = 0;
+static volatile int             g_menu_visible     = 0;
+static volatile int             g_exiting_visible  = 0;
+static volatile int             g_running          = 0;
+static int                      g_primary_head     = 0;
+static int                      g_is_12h           = 0;
+static SceDisplayFrameBuf       g_last_fb;
+static volatile int             g_last_fb_valid    = 0;
 
-static SceUID             g_thread_uid      = INVALID_UID;
-static SceUID             g_disp_hook       = INVALID_UID;
-static tai_hook_ref_t     g_disp_hook_ref   = 0;
+static SceUID                   g_game_budget_uid  = GAMEOS_BUDGET_GAME;
+static volatile SceUID          g_app_pid          = INVALID_UID;
+static GameosOverlayExitCb      g_exit_cb          = NULL;
+static GameosOverlaySaveStateCb g_save_cb          = NULL;
+
+static SceUID                   g_thread_uid       = INVALID_UID;
+static SceUID                   g_disp_hook        = INVALID_UID;
+static tai_hook_ref_t           g_disp_hook_ref    = 0;
+
+/* OSD menu state */
+static int                      g_menu_sel          = MENU_ITEM_RESUME;
+static int                      g_save_slot         = MENU_SAVE_SLOT_MIN;
+static int                      g_menu_confirm_save = 0;
+static int                      g_confirm_sel       = 0;	/* 1 = Yes, 0 = No */
+static int                      g_menu_dirty        = 0;
+static volatile int             g_menu_save_valid  = 0;
+static SceDisplayFrameBuf       g_menu_save_fb;
+static int                      g_menu_save_x      = 0;
+static int                      g_menu_save_y      = 0;
+static char                     g_menu_status[48]  = { 0 };
+static uint32_t                 g_menu_status_col  = COL_MUTED;
+static uint64_t                 g_menu_status_end  = 0;
+
+/* input hijacking state */
+static volatile InputHijackState g_hijack_state    = HIJACK_IDLE;
+static SceUID                    g_hijack_pid      = INVALID_UID;
+static uint64_t                  g_hijack_rel_end  = 0;
 
 /* FPS state (updated in display hook, read in overlay thread) */
-static uint64_t           g_fps_last_ts     = 0;
-static uint32_t           g_fps_accum_us    = 0;
-static uint32_t           g_fps_frames      = 0;
-static volatile uint32_t  g_fps_val         = 0;
+static volatile uint64_t        g_fps_last_ts      = 0;
+static uint32_t                 g_fps_accum_us     = 0;
+static uint32_t                 g_fps_frames       = 0;
+static volatile uint32_t        g_fps_val          = 0;
 
 /* CPU idle tracking */
-static uint64_t           g_cpu_prev_ts      = 0;
-static uint64_t           g_cpu_prev_idle[4] = { 0, 0, 0, 0 };
-static uint32_t           g_cpu_pct[4]       = { 0, 0, 0, 0 };
+static uint64_t                 g_cpu_prev_ts      = 0;
+static uint64_t                 g_cpu_prev_idle[4] = { 0, 0, 0, 0 };
+static uint32_t                 g_cpu_pct[4]       = { 0, 0, 0, 0 };
 
 /* sampled metrics */
-static uint32_t           g_batt_pct        = 100;
-static int                g_batt_charging   = 0;
-static uint32_t           g_ram_used_mb     = 0;
-static uint32_t           g_ram_total_mb    = 482;
-static uint32_t           g_cdram_used_mb   = 0;
-static uint32_t           g_cdram_total_mb  = 128;
-static GameosDateTime     g_local_dt;
+static uint32_t                 g_batt_pct         = 100;
+static int                      g_batt_charging    = 0;
+static uint32_t                 g_ram_used_mb      = 0;
+static uint32_t                 g_ram_total_mb     = 482;
+static uint32_t                 g_cdram_used_mb    = 0;
+static uint32_t                 g_cdram_total_mb   = 128;
+static GameosDateTime           g_local_dt;
 
 /* volume and brightness state */
-static int                g_vol_level       = VOL_DEFAULT;
-static int                g_vol_avls        = 0;
-static int                g_vol_muted       = 0;
-static int                g_vol_dirty       = 0;
+static int                      g_vol_level        = VOL_DEFAULT;
+static int                      g_vol_avls         = 0;
+static int                      g_vol_muted        = 0;
+static int                      g_vol_dirty        = 0;
 
-static uint32_t           g_brt_level       = BRT_MAX_DEFAULT;
-static uint32_t           g_brt_max         = BRT_MAX_DEFAULT;
-static int                g_brt_dirty       = 0;
+static uint32_t                 g_brt_level        = BRT_MAX_DEFAULT;
+static uint32_t                 g_brt_max          = BRT_MAX_DEFAULT;
+static int                      g_brt_dirty        = 0;
 
-static uint64_t           g_osd_until       = 0;
+static uint64_t                 g_osd_until        = 0;
 
 typedef struct Canvas {
 	uint32_t *px;
@@ -195,10 +294,10 @@ typedef struct VolInputState {
 	int      mute_fired;
 } VolInputState;
 
-typedef struct BrtInputState {
+typedef struct RepeatInputState {
 	int      dir;
 	uint64_t next_repeat;
-} BrtInputState;
+} RepeatInputState;
 
 /* unsigned division without libgcc (-nostdlib) */
 static uint32_t u32_div(uint32_t n, uint32_t d)
@@ -351,6 +450,16 @@ static void cv_draw_str(const Canvas *c, int x, int y, uint32_t fg, const char *
 	}
 }
 
+static void cv_draw_str_centered(const Canvas *c, int y, uint32_t fg, const char *s)
+{
+	int len = (int)strlen(s);
+	int x   = (c->w - len * GAMEOS_FONT_W) >> 1;
+	if (x < 8)
+		x = 8;
+
+	cv_draw_str(c, x, y, fg, s);
+}
+
 static void cv_draw_str_2x(const Canvas *c, int x, int y, uint32_t fg, const char *s)
 {
 	for (int cx = x; *s; s++, cx += GAMEOS_FONT_W * 2) {
@@ -501,6 +610,28 @@ static void cv_draw_sun_icon(const Canvas *c, int x, int y, uint32_t col)
 	cv_put(c, cx + 4, cy + 4, col);
 }
 
+/* brightness helpers */
+
+static uint32_t brightness_to_percent(uint32_t brt)
+{
+	uint32_t off = (brt > (uint32_t)BRT_MIN) ? (brt - (uint32_t)BRT_MIN) : 0u;
+	if (off > (uint32_t)BRT_SPAN)
+		off = (uint32_t)BRT_SPAN;
+
+	return u32_div(off * 100u + ((uint32_t)BRT_SPAN >> 1), (uint32_t)BRT_SPAN);
+}
+
+static int brightness_to_segments(uint32_t brt, int total_segments)
+{
+	uint32_t off = (brt > (uint32_t)BRT_MIN) ? (brt - (uint32_t)BRT_MIN) : 0u;
+	if (off > (uint32_t)BRT_SPAN)
+		off = (uint32_t)BRT_SPAN;
+
+	return (int)u32_div(
+		off * (uint32_t)total_segments + ((uint32_t)BRT_SPAN >> 1),
+		(uint32_t)BRT_SPAN);
+}
+
 /* overlay surface renderers */
 
 static void render_hud(void)
@@ -618,16 +749,9 @@ static void render_brt_osd(void)
 	cv_fill_panel(&c, COL_BG, COL_BORDER);
 	cv_draw_sun_icon(&c, 10, 7, COL_BRT_ACTIVE);
 
-	uint32_t off     = (g_brt_level > (uint32_t)BRT_MIN) ? (g_brt_level - (uint32_t)BRT_MIN) : 0u;
-	uint32_t max_off = (g_brt_max   > (uint32_t)BRT_MIN) ? (g_brt_max   - (uint32_t)BRT_MIN) : 0u;
-	if (off > (uint32_t)BRT_SPAN)
-		off = (uint32_t)BRT_SPAN;
-	if (max_off > (uint32_t)BRT_SPAN)
-		max_off = (uint32_t)BRT_SPAN;
-
-	int lit     = (int)u32_div(off     * (uint32_t)BRT_SEGMENTS + ((uint32_t)BRT_SPAN >> 1), (uint32_t)BRT_SPAN);
-	int max_lit = (int)u32_div(max_off * (uint32_t)BRT_SEGMENTS + ((uint32_t)BRT_SPAN >> 1), (uint32_t)BRT_SPAN);
-	uint32_t pct = u32_div(off * 100u + ((uint32_t)BRT_SPAN >> 1), (uint32_t)BRT_SPAN);
+	int      lit     = brightness_to_segments(g_brt_level, BRT_SEGMENTS);
+	int      max_lit = brightness_to_segments(g_brt_max,   BRT_SEGMENTS);
+	uint32_t pct     = brightness_to_percent(g_brt_level);
 
 	for (int i = 0; i < BRT_SEGMENTS; i++) {
 		uint32_t col;
@@ -646,6 +770,211 @@ static void render_brt_osd(void)
 
 	__sync_synchronize();
 	g_osd_front = back;
+}
+
+void gameos_overlay_show_toast(const char *msg)
+{
+	if (!msg || !g_osd_buf[0] || !g_osd_buf[1])
+		return;
+
+	int back = 1 - g_osd_front;
+	Canvas c = { g_osd_buf[back], OSD_W, OSD_H };
+
+	cv_fill_panel(&c, COL_BG, COL_CYAN);
+
+	int len = (int)strlen(msg);
+	if (len > 34)
+		len = 34;
+
+	int tx = (OSD_W - len * GAMEOS_FONT_W) >> 1;
+	if (tx < 8)
+		tx = 8;
+
+	cv_draw_str(&c, tx, 8, COL_TEXT, msg);
+
+	__sync_synchronize();
+	g_osd_front   = back;
+	g_osd_until   = gameosGetSystemTimeWide() + 5000000ULL;
+	g_osd_visible = 1;
+}
+
+static void draw_confirm_button(
+	const Canvas *c,
+	int x, int y,
+	const char *label,
+	int selected)
+{
+	uint32_t bg     = selected ? COL_MENU_SEL_BG     : COL_BAR_TRACK;
+	uint32_t border = selected ? COL_MENU_SEL_BORDER : COL_DIVIDER;
+	uint32_t fg     = selected ? COL_TEXT            : COL_MUTED;
+
+	cv_fill_rect(c, x,                      y,                      CONFIRM_BTN_W, CONFIRM_BTN_H, bg);
+	cv_fill_rect(c, x,                      y,                      CONFIRM_BTN_W, 1,             border);
+	cv_fill_rect(c, x,                      y + CONFIRM_BTN_H - 1,  CONFIRM_BTN_W, 1,             border);
+	cv_fill_rect(c, x,                      y,                      1,             CONFIRM_BTN_H, border);
+	cv_fill_rect(c, x + CONFIRM_BTN_W - 1,  y,                      1,             CONFIRM_BTN_H, border);
+	if (selected)
+		cv_fill_rect(c, x, y, 3, CONFIRM_BTN_H, COL_CYAN);
+
+	int len = (int)strlen(label);
+	int tx  = x + ((CONFIRM_BTN_W - len * GAMEOS_FONT_W) >> 1);
+	int ty  = y + ((CONFIRM_BTN_H - GAMEOS_FONT_H) >> 1);
+	cv_draw_str(c, tx, ty, fg, label);
+}
+
+static void render_save_confirm(void)
+{
+	int back = 1 - g_menu_front;
+	Canvas c = { g_menu_buf[back], MENU_W, MENU_H };
+
+	cv_fill_panel(&c, COL_BG, COL_BORDER);
+
+	/* header strip inside top border */
+	for (int y = 1; y < MENU_HEADER_H; y++) {
+		int inset = corner_inset(y, MENU_H);
+		cv_fill_rect(&c, inset + 1, y, MENU_W - (inset + 1) * 2, 1, COL_MENU_HEADER);
+	}
+	cv_draw_str(&c, 14, 7, COL_CYAN, "Save State");
+	cv_printf(&c, 234, 7, COL_MUTED, "Slot %d", g_save_slot);
+	cv_fill_rect(&c, 10, MENU_HEADER_H, MENU_W - 20, 1, COL_DIVIDER);
+
+	char prompt[40];
+	snprintf(prompt, sizeof(prompt), "Save state to Slot %d?", g_save_slot);
+	cv_draw_str_centered(&c, 46, COL_TEXT,   prompt);
+	cv_draw_str_centered(&c, 70, COL_YELLOW, "Saving may take several minutes.");
+	cv_draw_str_centered(&c, 88, COL_MUTED,  "Do not power off. Continue?");
+
+	draw_confirm_button(&c, CONFIRM_BTN_YES_X, CONFIRM_BTN_Y, "Yes", g_confirm_sel != 0);
+	draw_confirm_button(&c, CONFIRM_BTN_NO_X,  CONFIRM_BTN_Y, "No",  g_confirm_sel == 0);
+
+	cv_fill_rect(&c, 10, MENU_FOOTER_DIV_Y, MENU_W - 20, 1, COL_DIVIDER);
+	cv_draw_str_centered(&c, MENU_FOOTER_TEXT_Y, COL_MUTED, "Left/Right:Pick  X:OK  O:Back");
+
+	__sync_synchronize();
+	g_menu_front = back;
+	g_menu_dirty = 1;
+}
+
+static void render_menu(uint64_t now)
+{
+	if (!g_menu_buf[0] || !g_menu_buf[1])
+		return;
+
+	if (g_menu_confirm_save) {
+		render_save_confirm();
+		return;
+	}
+
+	int back = 1 - g_menu_front;
+	Canvas c = { g_menu_buf[back], MENU_W, MENU_H };
+
+	cv_fill_panel(&c, COL_BG, COL_BORDER);
+
+	/* header strip inside top border */
+	for (int y = 1; y < MENU_HEADER_H; y++) {
+		int inset = corner_inset(y, MENU_H);
+		cv_fill_rect(&c, inset + 1, y, MENU_W - (inset + 1) * 2, 1, COL_MENU_HEADER);
+	}
+	cv_draw_str(&c, 14, 7, COL_CYAN, "GameOS");
+	cv_draw_str(&c, 63, 7, COL_TEXT, "Menu");
+
+	uint32_t hh = (g_local_dt.hour   < 24u) ? g_local_dt.hour   : 0u;
+	uint32_t mm = (g_local_dt.minute < 60u) ? g_local_dt.minute : 0u;
+	uint32_t bp = (g_batt_pct > 100u) ? 100u : g_batt_pct;
+	uint32_t batt_col = g_batt_charging ? COL_CYAN
+	                  : (bp > 50u)      ? COL_GREEN
+	                  : (bp > 20u)      ? COL_YELLOW
+	                  : COL_RED;
+
+	if (g_is_12h) {
+		char ap      = (hh >= 12u) ? 'p' : 'a';
+		uint32_t h12 = (hh >= 12u) ? (hh - 12u) : hh;
+		if (h12 == 0u)
+			h12 = 12u;
+		cv_printf(&c, 196, 7, COL_MUTED, "%2u:%02u%c", (unsigned)h12, (unsigned)mm, ap);
+	} else {
+		cv_printf(&c, 202, 7, COL_MUTED, "%02u:%02u", (unsigned)hh, (unsigned)mm);
+	}
+	cv_printf(&c, 250, 7, batt_col, "%3u%%", (unsigned)bp);
+	cv_fill_rect(&c, 10, MENU_HEADER_H, MENU_W - 20, 1, COL_DIVIDER);
+
+	/* menu rows */
+	for (int i = 0; i < MENU_ITEM_COUNT; i++) {
+		int ry  = MENU_ROW_Y0 + i * MENU_ROW_STEP;
+		int ty  = ry + 4;
+		int sel = (i == g_menu_sel);
+
+		if (sel) {
+			uint32_t accent = (i == MENU_ITEM_EXIT) ? COL_RED : COL_CYAN;
+			cv_fill_rect(&c, 10, ry,              MENU_W - 20, MENU_ROW_H,     COL_MENU_SEL_BG);
+			cv_fill_rect(&c, 10, ry,              MENU_W - 20, 1,              COL_MENU_SEL_BORDER);
+			cv_fill_rect(&c, 10, ry + MENU_ROW_H - 1, MENU_W - 20, 1,          COL_MENU_SEL_BORDER);
+			cv_fill_rect(&c, MENU_W - 11, ry,     1,           MENU_ROW_H,     COL_MENU_SEL_BORDER);
+			cv_fill_rect(&c, 10, ry,              3,           MENU_ROW_H,     accent);
+		}
+
+		uint32_t label_col = sel ? COL_TEXT : COL_MUTED;
+		if (i == MENU_ITEM_EXIT)
+			label_col = sel ? COL_RED : COL_RED_SOFT;
+
+		switch (i) {
+		case MENU_ITEM_RESUME:
+			cv_draw_str(&c, 20, ty, label_col, "Resume Game");
+			break;
+
+		case MENU_ITEM_SAVE_STATE:
+			cv_draw_str(&c, 20, ty, label_col, "Save State");
+			cv_printf(
+				&c, 208, ty, sel ? COL_CYAN : COL_MUTED,
+				"< Slot %d >", g_save_slot);
+			break;
+
+		case MENU_ITEM_HUD:
+			cv_draw_str(&c, 20, ty, label_col, "Performance HUD");
+			cv_draw_str(
+				&c, 256, ty,
+				g_hud_visible ? COL_GREEN : COL_MUTED,
+				g_hud_visible ? "ON" : "OFF");
+			break;
+
+		case MENU_ITEM_BRIGHTNESS: {
+			int      lit     = brightness_to_segments(g_brt_level, MENU_BRT_SEGMENTS);
+			int      max_lit = brightness_to_segments(g_brt_max,   MENU_BRT_SEGMENTS);
+			uint32_t pct     = brightness_to_percent(g_brt_level);
+
+			cv_draw_str(&c, 20, ty, label_col, "Brightness");
+			for (int s = 0; s < MENU_BRT_SEGMENTS; s++) {
+				uint32_t seg_col = (s < lit)     ? COL_BRT_ACTIVE
+				                 : (s >= max_lit) ? COL_OSD_LOCKED
+				                 : COL_OSD_DIM;
+				cv_fill_rect(&c, 148 + s * 8, ry + 6, 6, 10, seg_col);
+			}
+			cv_printf(&c, 250, ty, sel ? COL_TEXT : COL_MUTED, "%3u%%", (unsigned)pct);
+			break;
+		}
+
+		case MENU_ITEM_EXIT:
+			cv_draw_str(&c, 20, ty, label_col, "Exit GameOS");
+			break;
+
+		default:
+			break;
+		}
+	}
+
+	/* footer divider and status/hint */
+	cv_fill_rect(&c, 10, MENU_FOOTER_DIV_Y, MENU_W - 20, 1, COL_DIVIDER);
+
+	if (g_menu_status[0] != '\0' && (g_menu_status_end == 0 || now < g_menu_status_end)) {
+		cv_draw_str_centered(&c, MENU_FOOTER_TEXT_Y, g_menu_status_col, g_menu_status);
+	} else {
+		g_menu_status[0] = '\0';
+		cv_draw_str_centered(&c, MENU_FOOTER_TEXT_Y, COL_MUTED, "D-Pad:Nav  X:Select  O/PS:Close");
+	}
+
+	__sync_synchronize();
+	g_menu_front = back;
+	g_menu_dirty = 1;
 }
 
 static void render_exit_banner(void)
@@ -702,6 +1031,61 @@ static void blit_rounded_fb(
 	}
 }
 
+static void capture_menu_backdrop(SceUID pid, const SceDisplayFrameBuf *fb, int dst_x, int dst_y)
+{
+	if (!g_menu_save_buf || pid <= 0 || !fb || !fb->base)
+		return;
+	if (dst_x < 0 || dst_y < 0 || dst_x + MENU_W > (int)fb->width || dst_y + MENU_H > (int)fb->height)
+		return;
+
+	const uint32_t *base = (const uint32_t *)fb->base;
+	uint32_t pitch = fb->pitch;
+
+	for (int line = 0; line < MENU_H; line++) {
+		const uint32_t *src_row = base + (uint32_t)(dst_y + line) * pitch + (uint32_t)dst_x;
+		uint32_t       *dst_row = g_menu_save_buf + line * MENU_W;
+		SceSize         bytes   = (SceSize)MENU_W * sizeof(uint32_t);
+
+		if (gameosKernelCopyFromUserProc(pid, dst_row, src_row, bytes) < 0) {
+			g_menu_save_valid = 0;
+			return;
+		}
+	}
+
+	g_menu_save_fb    = *fb;
+	g_menu_save_x     = dst_x;
+	g_menu_save_y     = dst_y;
+	g_menu_save_valid = 1;
+}
+
+static void restore_menu_backdrop(SceUID pid)
+{
+	if (!g_menu_save_valid || !g_menu_save_buf || pid <= 0 || !g_menu_save_fb.base)
+		return;
+
+	blit_rounded_fb(pid, &g_menu_save_fb, g_menu_save_buf, MENU_W, MENU_H, g_menu_save_x, g_menu_save_y);
+	g_menu_save_valid = 0;
+}
+
+static void paint_menu_if_static_fb(uint64_t now)
+{
+	SceUID pid = g_app_pid;
+	if (!g_menu_visible || pid <= 0 || !g_last_fb_valid || !g_last_fb.base)
+		return;
+
+	uint64_t last_flip = g_fps_last_ts;
+	if (last_flip != 0 && now > last_flip && (now - last_flip) < STATIC_FB_GRACE_US)
+		return;
+
+	SceDisplayFrameBuf fb = g_last_fb;
+	int f  = g_menu_front;
+	int mx = ((int)fb.width  - MENU_W) >> 1;
+	int my = ((int)fb.height - MENU_H) >> 1;
+
+	if (g_menu_buf[f])
+		blit_rounded_fb(pid, &fb, g_menu_buf[f], MENU_W, MENU_H, mx, my);
+}
+
 static int is_valid_primary_fb(int head, int index, const SceDisplayFrameBuf *fb)
 {
 	if (!g_running || head != g_primary_head || index != 0)
@@ -749,6 +1133,10 @@ static void composite_frame(const SceDisplayFrameBuf *fb)
 	g_last_fb       = *fb;
 	g_last_fb_valid = 1;
 
+	/* active frames redraw themselves, so drop any static backdrop snapshot */
+	if (g_menu_save_valid)
+		g_menu_save_valid = 0;
+
 	if (g_exiting_visible) {
 		if (g_exit_buf) {
 			int ex = ((int)fb->width  - EXIT_W) >> 1;
@@ -772,6 +1160,15 @@ static void composite_frame(const SceDisplayFrameBuf *fb)
 			blit_rounded_fb(PID_CURRENT, fb, g_osd_buf[f], OSD_W, OSD_H, ox, oy);
 		}
 	}
+
+	if (g_menu_visible) {
+		int f = g_menu_front;
+		if (g_menu_buf[f]) {
+			int mx = ((int)fb->width  - MENU_W) >> 1;
+			int my = ((int)fb->height - MENU_H) >> 1;
+			blit_rounded_fb(PID_CURRENT, fb, g_menu_buf[f], MENU_W, MENU_H, mx, my);
+		}
+	}
 }
 
 static int display_set_fb_hook(int head, int index, const SceDisplayFrameBuf *pParam, int sync)
@@ -782,7 +1179,47 @@ static int display_set_fb_hook(int head, int index, const SceDisplayFrameBuf *pP
 	return TAI_CONTINUE(int, g_disp_hook_ref, head, index, pParam, sync);
 }
 
-/* metrics sampling and volume control */
+/* input hijacking */
+
+static void engage_input_hijack(void)
+{
+	SceUID target = INVALID_UID;
+	if (gameosCtrlGetActiveProcess(&target) < 0 || target <= 0)
+		target = g_app_pid;
+
+	g_hijack_pid = target;
+	if (target > 0)
+		gameosCtrlSetProcessBlock(target, 1);
+
+	gameosTouchSetEnable(TOUCH_PORT_FRONT, 0);
+	gameosTouchSetEnable(TOUCH_PORT_BACK,  0);
+	g_hijack_state = HIJACK_ACTIVE;
+}
+
+static void release_input_hijack_now(void)
+{
+	if (g_hijack_state == HIJACK_IDLE)
+		return;
+
+	if (g_hijack_pid > 0)
+		gameosCtrlSetProcessBlock(g_hijack_pid, 0);
+
+	gameosTouchSetEnable(TOUCH_PORT_FRONT, 1);
+	gameosTouchSetEnable(TOUCH_PORT_BACK,  1);
+	g_hijack_pid   = INVALID_UID;
+	g_hijack_state = HIJACK_IDLE;
+}
+
+static void begin_input_hijack_release(uint64_t now)
+{
+	if (g_hijack_state != HIJACK_ACTIVE)
+		return;
+
+	g_hijack_rel_end = now + MENU_RELEASE_TIMEOUT_US;
+	g_hijack_state   = HIJACK_RELEASING;
+}
+
+/* metrics sampling, volume, brightness, and OSD menu control */
 
 static void sample_cpu_usage(uint64_t now)
 {
@@ -816,12 +1253,23 @@ static void sample_cpu_usage(uint64_t now)
 		g_cpu_prev_idle[i] = si.cpuInfo[i].idleClock;
 }
 
-static SceUID   g_game_budget_uid = GAMEOS_BUDGET_GAME;
-
 void gameos_overlay_set_game_budget(SceUID budget_uid)
 {
 	if (budget_uid > 0)
 		g_game_budget_uid = budget_uid;
+}
+
+void gameos_overlay_set_app_pid(SceUID app_pid)
+{
+	g_app_pid = app_pid;
+}
+
+void gameos_overlay_set_callbacks(
+	GameosOverlayExitCb      exit_cb,
+	GameosOverlaySaveStateCb save_cb)
+{
+	g_exit_cb = exit_cb;
+	g_save_cb = save_cb;
 }
 
 static void sample_budget_usage(void)
@@ -852,7 +1300,8 @@ static void sample_budget_usage(void)
 
 static void poll_metrics(uint64_t now)
 {
-	if (g_fps_last_ts != 0 && now > g_fps_last_ts + FPS_DECAY_US)
+	uint64_t last_flip = g_fps_last_ts;
+	if (last_flip != 0 && now > last_flip + FPS_DECAY_US)
 		g_fps_val = 0;
 
 	sample_cpu_usage(now);
@@ -915,7 +1364,7 @@ static uint32_t query_max_brightness(void)
 	return max_brt;
 }
 
-static void apply_brightness_step(int dir, uint64_t now)
+static void apply_brightness_step(int dir, uint64_t now, int show_toast)
 {
 	uint32_t max_brt = query_max_brightness();
 	g_brt_max = max_brt;
@@ -938,36 +1387,38 @@ static void apply_brightness_step(int dir, uint64_t now)
 	if (g_av_set_brightness)
 		g_av_set_brightness(g_brt_level);
 
-	render_brt_osd();
-	g_osd_until   = now + OSD_TIMEOUT_US;
-	g_osd_visible = 1;
+	if (show_toast) {
+		render_brt_osd();
+		g_osd_until   = now + OSD_TIMEOUT_US;
+		g_osd_visible = 1;
+	}
 }
 
-static void handle_brightness_buttons(uint32_t btn, uint64_t now, BrtInputState *bs)
+static void handle_brightness_shortcut(uint32_t btn, uint64_t now, RepeatInputState *bs)
 {
-	int dir = BRT_INPUT_NONE;
+	int dir = DIR_INPUT_NONE;
 
 	if ((btn & SCE_CTRL_SELECT) != 0) {
 		int left  = (btn & SCE_CTRL_LEFT)  != 0;
 		int right = (btn & SCE_CTRL_RIGHT) != 0;
 
 		if (right && !left)
-			dir = BRT_INPUT_UP;
+			dir = DIR_INPUT_POS;
 		else if (left && !right)
-			dir = BRT_INPUT_DOWN;
+			dir = DIR_INPUT_NEG;
 	}
 
 	if (dir != bs->dir) {
 		bs->dir = dir;
-		if (dir != BRT_INPUT_NONE) {
-			apply_brightness_step(dir, now);
+		if (dir != DIR_INPUT_NONE) {
+			apply_brightness_step(dir, now, 1);
 			bs->next_repeat = now + BRT_REPEAT_DELAY_US;
 		}
 		return;
 	}
 
-	if (dir != BRT_INPUT_NONE && now >= bs->next_repeat) {
-		apply_brightness_step(dir, now);
+	if (dir != DIR_INPUT_NONE && now >= bs->next_repeat) {
+		apply_brightness_step(dir, now, 1);
 		bs->next_repeat = now + BRT_REPEAT_RATE_US;
 	}
 }
@@ -1021,15 +1472,282 @@ static void handle_volume_buttons(uint32_t btn, uint64_t now, VolInputState *vs)
 	}
 }
 
+static void set_menu_status(const char *msg, uint32_t col, uint64_t now, uint64_t duration_us)
+{
+	snprintf(g_menu_status, sizeof(g_menu_status), "%s", msg ? msg : "");
+	g_menu_status_col = col;
+	g_menu_status_end = duration_us ? (now + duration_us) : 0;
+}
+
+static void open_menu(uint64_t now)
+{
+	if (g_menu_visible || g_exiting_visible)
+		return;
+
+	engage_input_hijack();
+	poll_metrics(now);
+	g_brt_max           = query_max_brightness();
+	g_menu_confirm_save = 0;
+	g_confirm_sel       = 0;
+	g_menu_status[0]    = '\0';
+
+	if (g_last_fb_valid && g_last_fb.base) {
+		SceDisplayFrameBuf fb = g_last_fb;
+		int mx = ((int)fb.width  - MENU_W) >> 1;
+		int my = ((int)fb.height - MENU_H) >> 1;
+		capture_menu_backdrop(g_app_pid, &fb, mx, my);
+	}
+
+	render_menu(now);
+	g_menu_visible = 1;
+	__sync_synchronize();
+	paint_menu_if_static_fb(now);
+	g_menu_dirty = 0;
+}
+
+static void close_menu(uint64_t now, int immediate_release)
+{
+	if (!g_menu_visible)
+		return;
+
+	g_menu_confirm_save = 0;
+	g_confirm_sel       = 0;
+	g_menu_visible      = 0;
+	__sync_synchronize();
+	flush_dirty_settings();
+
+	uint64_t last_flip = g_fps_last_ts;
+	if (last_flip == 0 || (now > last_flip && (now - last_flip) >= STATIC_FB_GRACE_US))
+		restore_menu_backdrop(g_app_pid);
+	else
+		g_menu_save_valid = 0;
+
+	if (immediate_release)
+		release_input_hijack_now();
+	else
+		begin_input_hijack_release(now);
+}
+
+static void start_save_state(uint64_t now)
+{
+	if (!g_save_cb) {
+		set_menu_status("Save State unavailable", COL_YELLOW, now, MENU_STATUS_TIMEOUT_US);
+		render_menu(now);
+		return;
+	}
+
+	char saving_msg[48];
+	snprintf(saving_msg, sizeof(saving_msg), "Saving Slot %d...", g_save_slot);
+	set_menu_status(saving_msg, COL_CYAN, now, 0);
+	render_menu(now);
+	paint_menu_if_static_fb(now);
+
+	/* release hijack before staging soft-reset so resume returns clean */
+	close_menu(now, 1);
+
+	char status_msg[48];
+	memset(status_msg, 0, sizeof(status_msg));
+	int ret = g_save_cb(g_save_slot, status_msg, sizeof(status_msg));
+	if (ret < 0) {
+		open_menu(now);
+		set_menu_status(
+			status_msg[0] ? status_msg : "Save State failed",
+			COL_RED, now, MENU_STATUS_TIMEOUT_US);
+		render_menu(now);
+	}
+}
+
+static void execute_menu_selection(uint64_t now)
+{
+	switch (g_menu_sel) {
+	case MENU_ITEM_RESUME:
+		close_menu(now, 0);
+		return;
+
+	case MENU_ITEM_SAVE_STATE:
+		if (!g_save_cb) {
+			set_menu_status("Save State unavailable", COL_YELLOW, now, MENU_STATUS_TIMEOUT_US);
+			render_menu(now);
+			return;
+		}
+		g_menu_confirm_save = 1;
+		g_confirm_sel       = 0;
+		render_menu(now);
+		return;
+
+	case MENU_ITEM_HUD:
+		g_hud_visible = !g_hud_visible;
+		if (g_hud_visible) {
+			poll_metrics(now);
+			render_hud();
+		}
+		render_menu(now);
+		return;
+
+	case MENU_ITEM_BRIGHTNESS:
+		return;
+
+	case MENU_ITEM_EXIT:
+		close_menu(now, 1);
+		if (g_exit_cb)
+			g_exit_cb();
+		return;
+
+	default:
+		return;
+	}
+}
+
+static void handle_menu_input(
+	uint32_t          btn,
+	uint32_t          newly,
+	uint64_t          now,
+	RepeatInputState *nav_v,
+	RepeatInputState *nav_h)
+{
+	if (g_menu_confirm_save) {
+		if (newly & SCE_CTRL_CIRCLE) {
+			g_menu_confirm_save = 0;
+			g_confirm_sel       = 0;
+			render_menu(now);
+			return;
+		}
+
+		if (newly & SCE_CTRL_LEFT) {
+			if (g_confirm_sel != 1) {
+				g_confirm_sel = 1;
+				render_menu(now);
+			}
+			return;
+		}
+
+		if (newly & SCE_CTRL_RIGHT) {
+			if (g_confirm_sel != 0) {
+				g_confirm_sel = 0;
+				render_menu(now);
+			}
+			return;
+		}
+
+		if (newly & SCE_CTRL_CROSS) {
+			int confirmed = g_confirm_sel;
+			g_menu_confirm_save = 0;
+			g_confirm_sel       = 0;
+			if (confirmed)
+				start_save_state(now);
+			else
+				render_menu(now);
+		}
+		return;
+	}
+
+	if (newly & SCE_CTRL_CIRCLE) {
+		close_menu(now, 0);
+		return;
+	}
+
+	if (newly & SCE_CTRL_CROSS) {
+		execute_menu_selection(now);
+		if (g_menu_confirm_save) {
+			nav_v->dir = DIR_INPUT_NONE;
+			nav_h->dir = DIR_INPUT_NONE;
+		}
+		return;
+	}
+
+	/* vertical navigation with repeat */
+	int vdir = DIR_INPUT_NONE;
+	int up   = (btn & SCE_CTRL_UP)   != 0;
+	int dn   = (btn & SCE_CTRL_DOWN) != 0;
+	if (dn && !up)
+		vdir = DIR_INPUT_POS;
+	else if (up && !dn)
+		vdir = DIR_INPUT_NEG;
+
+	int vstep = 0;
+	if (vdir != nav_v->dir) {
+		nav_v->dir = vdir;
+		if (vdir != DIR_INPUT_NONE) {
+			vstep = vdir;
+			nav_v->next_repeat = now + MENU_REPEAT_DELAY_US;
+		}
+	} else if (vdir != DIR_INPUT_NONE && now >= nav_v->next_repeat) {
+		vstep = vdir;
+		nav_v->next_repeat = now + MENU_REPEAT_RATE_US;
+	}
+
+	if (vstep != 0) {
+		g_menu_sel = (g_menu_sel + vstep + MENU_ITEM_COUNT) % MENU_ITEM_COUNT;
+		render_menu(now);
+	}
+
+	/* horizontal adjustment */
+	int hdir  = DIR_INPUT_NONE;
+	int left  = (btn & SCE_CTRL_LEFT)  != 0;
+	int right = (btn & SCE_CTRL_RIGHT) != 0;
+	if (right && !left)
+		hdir = DIR_INPUT_POS;
+	else if (left && !right)
+		hdir = DIR_INPUT_NEG;
+
+	int hstep = 0;
+	if (hdir != nav_h->dir) {
+		nav_h->dir = hdir;
+		if (hdir != DIR_INPUT_NONE) {
+			hstep = hdir;
+			nav_h->next_repeat = now + (g_menu_sel == MENU_ITEM_BRIGHTNESS
+			                            ? BRT_REPEAT_DELAY_US
+			                            : MENU_REPEAT_DELAY_US);
+		}
+	} else if (hdir != DIR_INPUT_NONE && now >= nav_h->next_repeat &&
+	           g_menu_sel == MENU_ITEM_BRIGHTNESS) {
+		hstep = hdir;
+		nav_h->next_repeat = now + BRT_REPEAT_RATE_US;
+	}
+
+	if (hstep == 0)
+		return;
+
+	switch (g_menu_sel) {
+	case MENU_ITEM_SAVE_STATE:
+		g_save_slot += hstep;
+		if (g_save_slot < MENU_SAVE_SLOT_MIN)
+			g_save_slot = MENU_SAVE_SLOT_MAX;
+		else if (g_save_slot > MENU_SAVE_SLOT_MAX)
+			g_save_slot = MENU_SAVE_SLOT_MIN;
+		render_menu(now);
+		break;
+
+	case MENU_ITEM_HUD:
+		g_hud_visible = !g_hud_visible;
+		if (g_hud_visible) {
+			poll_metrics(now);
+			render_hud();
+		}
+		render_menu(now);
+		break;
+
+	case MENU_ITEM_BRIGHTNESS:
+		apply_brightness_step(hstep, now, 0);
+		render_menu(now);
+		break;
+
+	default:
+		break;
+	}
+}
+
 static int overlay_thread(SceSize args, void *argp)
 {
 	(void)args;
 	(void)argp;
 
-	uint32_t      prev_buttons    = 0;
-	uint64_t      last_metrics_ts = 0;
-	VolInputState vol_in          = {0};
-	BrtInputState brt_in          = {0};
+	uint32_t         prev_buttons    = 0;
+	uint64_t         last_metrics_ts = 0;
+	VolInputState    vol_in          = { 0 };
+	RepeatInputState brt_in          = { 0 };
+	RepeatInputState nav_v           = { 0 };
+	RepeatInputState nav_h           = { 0 };
 
 	while (g_running) {
 		uint64_t now = gameosGetSystemTimeWide();
@@ -1041,17 +1759,38 @@ static int overlay_thread(SceSize args, void *argp)
 			uint32_t btn   = pad.buttons;
 			uint32_t newly = btn & ~prev_buttons;
 
-			if ((btn & SCE_CTRL_SELECT) && (newly & SCE_CTRL_UP)) {
-				g_hud_visible = !g_hud_visible;
-				if (g_hud_visible) {
-					poll_metrics(now);
-					render_hud();
-					last_metrics_ts = now;
+			/* finish releasing input hijack once dismiss buttons are up */
+			if (g_hijack_state == HIJACK_RELEASING) {
+				if ((btn & MENU_RELEASE_MASK) == 0 || now >= g_hijack_rel_end)
+					release_input_hijack_now();
+			}
+
+			/* standalone PS press toggles the GameOS OSD menu */
+			if ((newly & GAMEOS_CTRL_PSBUTTON) != 0 &&
+			    (btn & PS_MODIFIER_MASK) == 0 &&
+			    !g_exiting_visible) {
+				if (g_menu_visible) {
+					close_menu(now, 0);
+				} else {
+					nav_v.dir = DIR_INPUT_NONE;
+					nav_h.dir = DIR_INPUT_NONE;
+					open_menu(now);
 				}
+			} else if (g_menu_visible) {
+				handle_menu_input(btn, newly, now, &nav_v, &nav_h);
+			} else {
+				if ((btn & SCE_CTRL_SELECT) && (newly & SCE_CTRL_UP)) {
+					g_hud_visible = !g_hud_visible;
+					if (g_hud_visible) {
+						poll_metrics(now);
+						render_hud();
+						last_metrics_ts = now;
+					}
+				}
+				handle_brightness_shortcut(btn, now, &brt_in);
 			}
 
 			handle_volume_buttons(btn, now, &vol_in);
-			handle_brightness_buttons(btn, now, &brt_in);
 			prev_buttons = btn;
 		}
 
@@ -1060,15 +1799,24 @@ static int overlay_thread(SceSize args, void *argp)
 			flush_dirty_settings();
 		}
 
-		if (g_hud_visible && (now - last_metrics_ts) >= METRICS_INTERVAL_US) {
+		if ((g_hud_visible || g_menu_visible) && (now - last_metrics_ts) >= METRICS_INTERVAL_US) {
 			poll_metrics(now);
-			render_hud();
+			if (g_hud_visible)
+				render_hud();
+			if (g_menu_visible)
+				render_menu(now);
 			last_metrics_ts = now;
+		}
+
+		if (g_menu_visible && g_menu_dirty) {
+			paint_menu_if_static_fb(now);
+			g_menu_dirty = 0;
 		}
 
 		ksceKernelDelayThread(POLL_INTERVAL_US);
 	}
 
+	release_input_hijack_now();
 	return 0;
 }
 
@@ -1171,11 +1919,21 @@ static void alloc_overlay_buffers(GameosOverlayLog *lg)
 	uint32_t *p = (uint32_t *)base;
 	memset(p, 0, TOTAL_BUF_ALLOC);
 
-	g_hud_buf[0] = p;
-	g_hud_buf[1] = p + HUD_PIXELS;
-	g_osd_buf[0] = p + HUD_PIXELS * 2;
-	g_osd_buf[1] = p + HUD_PIXELS * 2 + OSD_PIXELS;
-	g_exit_buf   = p + HUD_PIXELS * 2 + OSD_PIXELS * 2;
+	g_hud_buf[0]    = p;
+	p              += HUD_PIXELS;
+	g_hud_buf[1]    = p;
+	p              += HUD_PIXELS;
+	g_osd_buf[0]    = p;
+	p              += OSD_PIXELS;
+	g_osd_buf[1]    = p;
+	p              += OSD_PIXELS;
+	g_menu_buf[0]   = p;
+	p              += MENU_PIXELS;
+	g_menu_buf[1]   = p;
+	p              += MENU_PIXELS;
+	g_menu_save_buf = p;
+	p              += MENU_PIXELS;
+	g_exit_buf      = p;
 }
 
 int gameos_overlay_start(int is_12h_clock, GameosOverlayLog *out_log)
@@ -1199,13 +1957,17 @@ int gameos_overlay_start(int is_12h_clock, GameosOverlayLog *out_log)
 		g_primary_head = 0;
 	lg.primary_head = g_primary_head;
 
-	poll_metrics(gameosGetSystemTimeWide());
+	uint64_t now = gameosGetSystemTimeWide();
+	poll_metrics(now);
 	if (g_hud_buf[0]) {
 		render_hud();
 		render_vol_osd();
+		render_menu(now);
 		render_exit_banner();
 	}
 
+	g_menu_visible    = 0;
+	g_menu_save_valid = 0;
 	g_exiting_visible = 0;
 	g_last_fb_valid   = 0;
 	g_running         = 1;
@@ -1228,7 +1990,42 @@ int gameos_overlay_start(int is_12h_clock, GameosOverlayLog *out_log)
 	if (out_log)
 		*out_log = lg;
 
-	return 0;
+	return OVERLAY_OK;
+}
+
+void gameos_overlay_on_suspend(void)
+{
+	g_menu_confirm_save = 0;
+	g_confirm_sel       = 0;
+	g_menu_visible      = 0;
+	g_menu_save_valid   = 0;
+	g_osd_visible       = 0;
+	__sync_synchronize();
+
+	release_input_hijack_now();
+	flush_dirty_settings();
+}
+
+void gameos_overlay_on_resume(void)
+{
+	/* SceAVConfig resets avConfigDisplayStarted = 0 during suspend; restore it now */
+	if (g_av_display_on)
+		g_av_display_on();
+
+	if (g_vol_muted) {
+		if (g_av_mute_on)
+			g_av_mute_on();
+	} else if (g_av_set_vol) {
+		g_av_set_vol(g_vol_level);
+	}
+
+	if (g_av_set_brightness) {
+		uint32_t max_brt = query_max_brightness();
+		g_brt_max = max_brt;
+		if (g_brt_level > max_brt)
+			g_brt_level = max_brt;
+		g_av_set_brightness(g_brt_level);
+	}
 }
 
 void gameos_overlay_show_exiting(SceUID app_pid)
@@ -1236,9 +2033,13 @@ void gameos_overlay_show_exiting(SceUID app_pid)
 	if (!g_exit_buf)
 		return;
 
-	g_hud_visible = 0;
-	g_osd_visible = 0;
+	g_hud_visible     = 0;
+	g_osd_visible     = 0;
+	g_menu_visible    = 0;
+	g_menu_save_valid = 0;
 	__sync_synchronize();
+	release_input_hijack_now();
+
 	g_exiting_visible = 1;
 	__sync_synchronize();
 
@@ -1256,8 +2057,12 @@ void gameos_overlay_stop(void)
 {
 	g_hud_visible     = 0;
 	g_osd_visible     = 0;
+	g_menu_visible    = 0;
+	g_menu_save_valid = 0;
 	g_exiting_visible = 0;
 	g_running         = 0;
+
+	release_input_hijack_now();
 
 	if (g_thread_uid >= 0) {
 		ksceKernelWaitThreadEnd(g_thread_uid, NULL, NULL);
@@ -1275,10 +2080,12 @@ void gameos_overlay_stop(void)
 
 	if (g_buf_uid >= 0) {
 		gameosKernelFreeMemBlock(g_buf_uid);
-		g_buf_uid    = INVALID_UID;
-		g_hud_buf[0] = g_hud_buf[1] = NULL;
-		g_osd_buf[0] = g_osd_buf[1] = NULL;
-		g_exit_buf   = NULL;
+		g_buf_uid       = INVALID_UID;
+		g_hud_buf[0]    = g_hud_buf[1]  = NULL;
+		g_osd_buf[0]    = g_osd_buf[1]  = NULL;
+		g_menu_buf[0]   = g_menu_buf[1] = NULL;
+		g_menu_save_buf = NULL;
+		g_exit_buf      = NULL;
 	}
 }
 

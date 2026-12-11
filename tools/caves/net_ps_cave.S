@@ -3,6 +3,8 @@
  * net_ps_cave.S - Thumb-2 cave for 3.65-CEX bootimage/net_ps.elf
  * (appended at seg0+0x2ded0).
  *
+ * Copyright (C) 2026 shoui520
+ *
  * Entered via b.w from 0x81010ac0 at the tail of loopattach() after
  * if_attach(loif). Brings up lo0 with IFF_UP, IPv4 127.0.0.1/255.0.0.0,
  * and the loopback route at kernel boot so localhost sockets work without

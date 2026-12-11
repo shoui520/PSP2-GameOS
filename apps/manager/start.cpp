@@ -1,4 +1,9 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * GameOS Manager PAF module entry point
+ *
+ * Copyright (C) 2026 shoui520
+ */
 
 #include <limits>
 #include <psp2/appmgr.h>

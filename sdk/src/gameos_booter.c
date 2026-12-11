@@ -1,4 +1,9 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * GameOS Booter SDK runtime detection and warm-boot helpers
+ *
+ * Copyright (C) 2026 shoui520
+ */
 
 #include "../include/gameos_sdk.h"
 

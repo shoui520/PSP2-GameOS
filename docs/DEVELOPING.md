@@ -13,8 +13,8 @@ When your application runs inside GameOS, the kernel has warm-rebooted into a st
 - **More RAM and linear VRAM:** Up to **482 MiB** of contiguous `USER_RW` Main RAM (vs. 256–365 MiB on stock) and **128 MiB** of contiguous, linearly mapped `USER_CDRAM_RW` (`0x60000000..0x67FFFFFF`, vs. 112 MiB split on stock).
 - **Locked maximum clocks:** Clocks are fixed from boot at **ARM 500 (494) MHz, BUS 222 MHz, GPU 222 MHz, GPU XBAR 166 MHz**, and remain locked across process creation without needing `scePowerSet*ClockFrequency()` calls.
 - **No `SceShell` or `SceCommonDialog`:** System dialogs (`SceMsgDialog`, `SceImeDialog`, `SceSaveDataDialog`, etc.) are not available inside GameOS. Any stock-OS dialogs must be shown **before** booting into GameOS.
-- **No sleep / standby mode:** Pressing `POWER`, `PS + START`, or exiting via `sceKernelExitProcess()` cleanly cold-resets the console back to stock Enso.
-- **Isolated `taiHEN`:** GameOS runs its own plugin config at `ur0:gameos/tai.txt` (automatically inheriting `kubridge.skprx`, `fd_fix.skprx`, and `CapUnlocker.skprx` if present in `ur0:tai/`).
+- **Native Suspend/Resume & OSD Menu:** Short-pressing `POWER` enters native hardware Suspend/Resume (with built-in SD2Vita wake and universal `SceIofilemgr` FD preservation). Pressing `PS` opens the GameOS OSD menu (Save State, Performance HUD, Brightness, Exit GameOS) with native `SceCtrl`/`SceTouch` input hijacking. Pressing `L + PS + SELECT` triggers the hardware escape hatch back to stock Enso even if an application hangs.
+- **Isolated `taiHEN`:** GameOS runs its own plugin config at `ur0:gameos/tai.txt` (automatically inheriting `kubridge.skprx`, `fd_fix.skprx`, and `CapUnlocker.skprx` if present in `ur0:tai/`; `SceIofilemgr` already includes a built-in universal FD-preservation patch across suspend/resume).
 
 ---
 
@@ -189,21 +189,25 @@ Allocations `>= 4 MiB` and `>= 16 MiB` in `USER_RW`, `USER_RW_UNCACHE`, and `USE
 
 ### Recommended `vitaGL` Configuration
 
-On non-Venezia profiles, `PhyCont` is only **1 MiB**. Disable `vitaGL`'s PhyCont extra-memory pool (`vglUseExtraMem(GL_FALSE)`) when `size_phycont < 16 MiB`. Leave `vglUseCachedMem(GL_FALSE)` (default) for up to ~364 MiB of direct non-ACP `VGL_MEM_RAM`, or enable `vglUseCachedMem(GL_TRUE)` if you need CPU-cached GPU buffers or >364 MiB of `VGL_MEM_RAM`:
+- **`VGL_MEM_RAM` & `vglUseCachedMem()`:** With the default `vglUseCachedMem(GL_FALSE)` (`USER_RW_UNCACHE`), upstream `vitaGL` clamps `VGL_MEM_RAM` to **200 MiB** (`0xC800000`) to stay inside stock firmware's 256 MiB uncached VA window (custom `SceGxm` allocators or builds raising that cap can use up to ~364 MiB of GameOS's 368 MiB `SceKernelUserUncache` window). Enable `vglUseCachedMem(GL_TRUE)` before `vglInit*()` if you want upstream `vitaGL` to back `VGL_MEM_RAM` with cached `USER_RW` beyond 200 MiB (1,264 MiB VA ceiling) or need CPU-cached GPU buffers.
+- **`VGL_MEM_PHYCONT`:** `vglInitExtended()` / `vglInitWithCustomThreshold()` automatically queries `sceKernelGetFreeMemorySize().size_phycont` (1 MiB on Default / Networking profiles, 26 MiB on Venezia profiles). To leave `PhyCont` unallocated by `vitaGL` (for example, to reserve it for `SceAvcodec` or skip the 1 MiB pool), pass a `phycont_threshold` via `vglInitWithCustomThreshold()` or `size_phycont = 0` via `vglInitWithCustomSizes()`.
+- **`vglUseExtraMem()`:** Controls whether `vitaGL` may spill over into the `sceGxm`-mapped `newlib` heap (`VGL_MEM_EXTERNAL`) once all internal mempools (`VRAM`, `RAM`, `PHYCONT`, `BUDGET`) are exhausted (default: `GL_TRUE`). Pass `vglUseExtraMem(GL_FALSE)` only if you want to keep GPU allocations strictly out of your `newlib` CPU heap.
 
 ```c
 #include <vitaGL.h>
 
 if (gameosSdkIsGameOS()) {
-	/* PhyCont is 1 MiB on Default / Networking profiles */
-	SceKernelFreeMemorySizeInfo mem = { .size = sizeof(mem) };
-	sceKernelGetFreeMemorySize(&mem);
-	vglUseExtraMem(mem.size_phycont >= (16 * 1024 * 1024) ? GL_TRUE : GL_FALSE);
+	/* Bypass upstream vitaGL's 200 MiB uncached VGL_MEM_RAM clamp to use GameOS Main RAM */
+	vglUseCachedMem(GL_TRUE);
 }
+/* Optional: set GL_FALSE to forbid vitaGL spillover into the newlib CPU heap */
+vglUseExtraMem(GL_TRUE);
+
+/* Leave 32 MiB of USER_RW free outside vitaGL's RAM pool (PhyCont auto-sized from free memory) */
 vglInitExtended(0, 960, 544, /* ram_threshold */ 32 * 1024 * 1024, SCE_GXM_MULTISAMPLE_NONE);
 ```
 
-Adjust the `ram_threshold` (or use `vglInitWithCustomThreshold()`) to leave enough unmapped `USER_RW` for your CPU heap and assets.
+Adjust `ram_threshold` (or use `vglInitWithCustomThreshold()` to also set `cdram_threshold` / `phycont_threshold`) to leave enough unmapped `USER_RW` for your CPU heap and assets.
 
 ### Linear 128 MiB CDRAM
 
@@ -228,7 +232,7 @@ Loading `ur0:data/libshacccg.suprx` via `sceKernelLoadStartModule()` works out o
 | `ScePaf`, `SceShellSvc` (`SceShellUtil`, `ScePromoterUtil`, `SceNotificationUtil`) | **Safe error stubs** | `SceShell` is absent; `SceShellSvc` returns clean IPMI errors instead of crashing, and `SceBt` is stubbed so `ScePaf` loads cleanly. Check return values rather than assuming Shell IPC succeeds. |
 | `SceCommonDialog` | **Unavailable** | **Never call inside GameOS.** Gate all system dialogs with `if (!gameosSdkIsGameOS())`. |
 | `SceWlan`, `SceBt`, `SceHid`, `SceCamera`, `SceAudioIn`, `SceCompat`, `SceUdcd`, `SceMtpIf`, `SceUsb*` | **Stubbed (`ENODEV`)** | User syscalls return `SCE_ERROR_ERRNO_ENODEV` (`0x80010013`) so binaries linking these modules still launch; `sceUdcdGetDeviceState()` reports cable disconnected. |
-| `ScePower` sleep / standby | **Disabled** | Pressing `POWER` triggers clean exit + cold reset to stock Enso. |
+| `ScePower` sleep / standby | **Available** | Short-pressing `POWER` suspends and resumes natively with SD2Vita, audio/display, and open file descriptors preserved. |
 
 ---
 
@@ -236,10 +240,12 @@ Loading `ur0:data/libshacccg.suprx` via `sceKernelLoadStartModule()` works out o
 
 ### In-Game Hotkeys
 
+- **`PS`**: Open/close the GameOS OSD menu (Resume Game, Save State Slots 1–4, Performance HUD, Brightness, Exit GameOS) with input hijacked from the application.
+- **`POWER` (short press)**: Native Suspend / Resume.
+- **`L + PS + SELECT`**: Universal hardware escape hatch to cold-reset back to stock Enso (operates at `SceCtrl` IRQ callback level with a 1.5 s `SceSyscon` reset fallback).
 - **`SELECT + UP`**: Toggle the live overlay HUD (per-core CPU load, Game Main RAM and CDRAM usage, battery, local time, FPS).
 - **`VOL+` / `VOL-`**: Adjust system volume (hold both ~0.8 s to toggle mute).
 - **`SELECT + LEFT` / `SELECT + RIGHT`**: Adjust display brightness.
-- **`POWER`** or **`PS + START`**: Clean exit back to stock 3.65 Enso (hold `POWER` 5–10 s to hard-reset if hung).
 
 ### Logs and Crashdumps
 

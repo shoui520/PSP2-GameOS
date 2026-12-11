@@ -1,7 +1,8 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
-
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * Offline SceNetPsForSyscalls stub module for non-networking GameOS profiles.
+ *
+ * Copyright (C) 2026 shoui520
  *
  * Allows vs0:sys/external/libnet.suprx (SceNet) and dependent sysmodules
  * (HTTP, HTTPS, SSL, PspnetAdhoc) to link and load cleanly without SceNetPs

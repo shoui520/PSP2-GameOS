@@ -1,4 +1,9 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * GameOS memory budget and allocator verification utility
+ *
+ * Copyright (C) 2026 shoui520
+ */
 
 #include <stdint.h>
 #include <stdio.h>

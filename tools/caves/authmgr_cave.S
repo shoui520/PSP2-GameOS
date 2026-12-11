@@ -3,6 +3,8 @@
  * authmgr_cave.S - Position-independent Thumb-2 fSELF bypass cave for
  * 3.65-CEX os0:kd/authmgr.elf (appended at seg0+0x1910, slack up to 0x2000).
  *
+ * Copyright (C) 2026 shoui520
+ *
  * Uses AuthMgrPacketArea.reserved[0x30] at [area + 0x190] for per-session state:
  *   [area + 0x190] : uint32_t is_fself (0 or 1)
  *   [area + 0x194] : uint8_t  seg_comp[8] (1=plain, 2=zlib)

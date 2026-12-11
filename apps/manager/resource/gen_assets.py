@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 shoui520
 """
 Extract, compose, and convert GameOS UI and LiveArea assets from a 3.65-CEX
 firmware dump and local background art into <out_dir> for psp2cxml-tool.

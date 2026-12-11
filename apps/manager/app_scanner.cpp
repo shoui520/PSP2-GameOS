@@ -1,4 +1,9 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * GameOS Manager installed application scanner
+ *
+ * Copyright (C) 2026 shoui520
+ */
 
 #include "app_scanner.h"
 

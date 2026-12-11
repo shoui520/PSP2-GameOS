@@ -1,4 +1,9 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * GameOS NSKBL boot-time hook handlers and memory budget overrides
+ *
+ * Copyright (C) 2026 shoui520
+ */
 
 #include <stddef.h>
 #include <stdint.h>

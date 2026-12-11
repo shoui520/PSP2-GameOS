@@ -1,4 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * 3.60/3.65-CEX kernel ABI declarations for GameOS modules
+ *
+ * Copyright (C) 2026 shoui520
+ */
 
 #pragma once
 
@@ -94,6 +99,22 @@ typedef struct GameosKernelProcessOpt {
 } GameosKernelProcessOpt;
 
 _Static_assert(sizeof(GameosKernelProcessOpt) == 0x40, "GameosKernelProcessOpt size");
+
+/* power switch modes (ScePowerForDriver_C1853BA7) */
+#define GAMEOS_POWER_SW_MODE_HOLD_STANDBY	0x1u
+#define GAMEOS_POWER_SW_MODE_PRESS_SUSPEND	0x2u
+#define GAMEOS_POWER_SW_MODE_PRESS_DISP_OFF	0x4u
+#define GAMEOS_POWER_SW_MODE_PRESS_STANDBY	0x8u
+
+/* SceKernelSuspend system event IDs */
+#define GAMEOS_SYSEVENT_SUSPEND_FLUSH		0x0000020Eu
+#define GAMEOS_SYSEVENT_SUSPEND_COMMIT		0x00004000u
+#define GAMEOS_SYSEVENT_RESUME_START		0x00010000u
+#define GAMEOS_SYSEVENT_RESUME_DEVICE_BASE	0x00100000u
+#define GAMEOS_SYSEVENT_RESUME_COMPLETE		0x00400000u
+
+/* PS button raw mask in SceCtrl kernel samples */
+#define GAMEOS_CTRL_PSBUTTON				0x00010000u
 
 /* power callback event flags */
 #define GAMEOS_POWER_CB_PS_START_PRESS		0x04000000u
@@ -233,6 +254,14 @@ int      gameosGetModuleList(SceUID pid, int flags1, int flags2, SceUID *modids,
 int      gameosGetModuleInfo(SceUID pid, SceUID modid, SceKernelModuleInfo *info);
 int      gameosGetPhyMemPartAll(uint32_t visibility, SceUID *vector, SceSize vectorSize, uint32_t *count);
 int      gameosGetPhyMemPartInfoByID(SceUID uid, GameosPhyMemPartInfo *info);
+int      gameosKernelFindClassByName(const char *name, void **cls);
+int      gameosGUIDGetUIDVectorByClass(void *cls, int vis_level, SceUID *vector, int num, int *ret_num);
+
+typedef struct GameosKernelProcessContext {
+	uint32_t TTBR1;
+	uint32_t DACR;
+	uint32_t CONTEXTIDR;
+} GameosKernelProcessContext;
 
 int      gameosKernelCopyFromUserProc(SceUID pid, void *dst, const void *src, SceSize len);
 int      gameosKernelCopyToUser(void *dst, const void *src, SceSize len);
@@ -240,6 +269,20 @@ int      gameosKernelCopyToUserProc(SceUID pid, void *dst, const void *src, SceS
 SceUID   gameosKernelAllocMemBlock(const char *name, uint32_t type, SceSize size, const void *opt);
 int      gameosKernelGetMemBlockBase(SceUID uid, void **basep);
 int      gameosKernelFreeMemBlock(SceUID uid);
+int      gameosKernelProcessGetContext(SceUID pid, GameosKernelProcessContext **ctx);
+int      gameosKernelVAtoPA(const void *va, uintptr_t *pa);
+void     gameosKernelDcacheCleanInvalidateRange(void *start, unsigned int size);
+int      gameosSblAimgrIsGenuineDolce(void);
+int      gameosSysrootGetProcessTitleId(SceUID pid, char *titleid, SceSize len);
+
+typedef int  (*GameosSysEventHandler)(int resume, int eventid, void *args, void *opt);
+typedef void (*GameosCtrlButtonCb)(uint32_t buttons, uint32_t previous, void *arg);
+
+SceUID   gameosKernelRegisterSysEventHandler(const char *name, GameosSysEventHandler handler, void *argp);
+int      gameosKernelUnregisterSysEventHandler(SceUID uid);
+int      gameosVfsNotifyDeviceStatus(int mntId);
+int      gameosVopInactive(void *vp);
+int      gameosVfsFreeVnode(void *vp);
 
 int      gameosPowerSetPrimarySwMode(uint32_t mode);
 int      gameosPowerSetSecondarySwMode(uint32_t mode);
@@ -252,6 +295,8 @@ int      gameosPowerGetBusClockFrequency(void);
 int      gameosPowerGetGpuClockFrequencyInternal(uint32_t *core, uint32_t *mp);
 int      gameosPowerGetGpuXbarClockFrequency(void);
 uint32_t gameosPowerGetDisplayMaxBrightness(void);
+int      gameosPowerRequestSuspend(void);
+int      gameosPowerRequestSoftReset(void);
 
 int      gameosGetSystemInfo(GameosKernelSystemInfo *info);
 uint64_t gameosGetSystemTimeWide(void);
@@ -260,6 +305,8 @@ int      gameosGetThreadDebugRegs(SceUID threadId, GameosThreadDebugRegs *regs);
 int      gameosGetThreadInfoForDebugger(SceUID threadId, uint32_t flags, GameosThreadInfoForDebugger *info);
 int      gameosIsThreadDebugSuspended(SceUID threadId);
 int      gameosGetThreadIdList(SceUID pid, SceUID *ids, SceSize size, uint32_t *count);
+int      gameosKernelLockFastMutex(void *fast_mutex);
+int      gameosKernelUnlockFastMutex(void *fast_mutex);
 
 int      gameosRtcSetConf(unsigned int dateFormat, unsigned int timeFormat, int timezoneMin, unsigned int dstMin);
 int      gameosRtcGetCurrentClockLocalTime(GameosDateTime *time);
@@ -268,6 +315,17 @@ int      gameosRegMgrGetKeyInt(const char *category, const char *name, int *buf)
 int      gameosRegMgrSetKeyInt(const char *category, const char *name, int val);
 
 int      gameosCtrlPeekBufferPositive(int port, void *pad_data, int count);
+int      gameosCtrlGetActiveProcess(SceUID *pid);
+int      gameosCtrlSetProcessBlock(SceUID pid, int mode);
+int      gameosCtrlRegisterButtonCallback(uint32_t mask, GameosCtrlButtonCb cb, void *arg, uint32_t *buttons);
+int      gameosCtrlUnregisterButtonCallback(unsigned int index);
+
+int      gameosTouchSetEnable(unsigned int port, int enable);
+
+int      gameosSysconResetDevice(void);
+uint32_t gameosSysconGetHardwareInfo(void);
+int      gameosSysconReadScratchPad(uint32_t offset, void *data, uint32_t size);
+int      gameosSysconWriteScratchPad(uint32_t offset, const void *data, uint32_t size);
 
 int      gameosDisplayGetPrimaryHead(void);
 int      gameosDisplaySetFrameBufInternal(int head, int plane, const void *param, int sync);

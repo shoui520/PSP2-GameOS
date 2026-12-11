@@ -3,6 +3,8 @@
  * sysmem_cave.S - Thumb-2 alignment-promotion cave for 3.65-CEX os0:kd/sysmem.elf
  * (appended at seg0+0x2f280, slack up to seg1 at 0x81030000 = 3,456 bytes).
  *
+ * Copyright (C) 2026 shoui520
+ *
  * Unlocks both ARMv7 16 MiB Supersections (SceSysmem L1PageTableMap) and
  * SGX543 4 MiB variable GPU pages (SceGpuEs4 sceGpuMmuSelectPageTableSize)
  * by promoting large allocations (>= 4 MiB / >= 16 MiB) to 4 MiB / 16 MiB

@@ -124,6 +124,7 @@ add_executable(gameos_manager
   start.cpp
   app_scanner.cpp
   payload_sync.cpp
+  savestate_mgr.cpp
   launcher_ui.cpp
 )
 add_dependencies(gameos_manager paf_extra_stubs gameos_rco gameos_sync_stamp)

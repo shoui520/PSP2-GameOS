@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 shoui520
 """
 patch_365.py - Binary patcher and boot bundle builder for 3.65-CEX (0x03650011).
 
@@ -135,6 +136,8 @@ FW_CONFIGS = {
             "tid": 0x8101828c, "tid_pass": 0x810182e0, "tid_fail": 0x81018302,
             "non_pfs": (0x8101f438, "00f02886"),
             "fios": 0x8101f7bc, "fios_dst": 0x8101f7a6,
+            "resume_cave_va": 0x8104ee50,
+            "lock_mutex": 0x81027e08, "unlock_mutex": 0x81027e38, "get_tid": 0x81027f18,
         },
         "net_ps": {
             "cave_va": 0x8102ded0,
@@ -184,6 +187,8 @@ FW_CONFIGS = {
             "tid": 0x81017f90, "tid_pass": 0x81017fe4, "tid_fail": 0x81018006,
             "non_pfs": None,
             "fios": 0x810230d2, "fios_dst": 0x810230bc,
+            "resume_cave_va": 0x8104ee70,
+            "lock_mutex": 0x81027e1c, "unlock_mutex": 0x81027e4c, "get_tid": 0x81027f2c,
         },
         "net_ps": {
             "cave_va": 0x8102db70,
@@ -764,20 +769,38 @@ def build_sdif():
 # 4. sdstor.elf -> sdstor.skprx
 # ==============================================================================
 def build_sdstor():
-    print(f"\n=== Patching sdstor.elf [{CFG['label']}] ===")
+    print(f"\n=== Patching sdstor.elf [{CFG['label']}] (GC-SD + Port-1 Suspend/Resume) ===")
     src = fw_kd_elf("sdstor")
     buf = bytearray(open(src, "rb").read())
     _, _, phdrs = parse_elf_phdrs(buf)
     relocs = decode_sce_reloc_offsets(buf, phdrs)
     seg0_off, seg0_va = phdrs[0][1], phdrs[0][2]
+    cave_va = 0x81006d40
+
+    cave = assemble_cave_file(
+        os.path.join(CAVES_DIR, "sdstor_notify_cave.S"),
+        cave_va,
+        defsyms={"sdstor_vfs_notify_dev": 0x810056b8},  # ARM import stub
+    )
 
     patches = [
+        # Allow microSD in GameCard slot (port 1)
         (0x810012fc, bytes.fromhex("3ff4c3ae"), assemble_thumb("nop; nop", 0x810012fc)),
         (0x8100249e, bytes.fromhex("9ad0"),     assemble_thumb("nop",      0x8100249e)),
         (0x81002946, bytes.fromhex("3ff479af"), assemble_thumb("nop; nop", 0x81002946)),
+        # Route port 1 suspend into sdintr_suspend_usd (preserve sdstor0:116 & snapshot CID)
+        (0x81004a24, bytes.fromhex("83d1"),
+         assemble_thumb("b.n target", 0x81004a24, {"target": 0x8100492e | 1})),
+        # Route port 1 resume into sdintr_resume_usd (verify CID & keep sdpartTables[1])
+        (0x81004b76, bytes.fromhex("7ff4deae"),
+         assemble_thumb("b.w target", 0x81004b76, {"target": 0x81004936 | 1})),
+        # Signal vfsNotifyDeviceStatus(0x800) when port 1 resumes cleanly with SD2Vita
+        (0x810041e2, bytes.fromhex("844248d0"),
+         assemble_thumb("bl target", 0x810041e2, {"target": cave_va | 1})),
     ]
     check_no_reloc_overlap("sdstor.elf", relocs, seg0_va, patches)
     patch_bytes_checked(buf, seg0_off, seg0_va, patches, "sdstor.elf")
+    append_seg0_cave(buf, cave_va, cave, "sdstor.elf")
 
     elf_out = os.path.join(OUT_DIR, "sdstor.elf")
     skprx_out = os.path.join(OUT_DIR, "sdstor.skprx")
@@ -786,6 +809,37 @@ def build_sdstor():
 
     for va, _, rep in patches:
         print(disasm_thumb(buf[seg0_off + va - seg0_va:seg0_off + va - seg0_va + len(rep)], va))
+    print("  -- sdstor notify cave --")
+    print(disasm_thumb(cave, cave_va))
+    return skprx_out
+
+
+# ==============================================================================
+# 4b. iofilemgr.elf -> iofilemgr.skprx (Preserve open FDs across suspend/resume)
+# ==============================================================================
+def build_iofilemgr():
+    print(f"\n=== Patching iofilemgr.elf [{CFG['label']}] (built-in suspend FD preservation) ===")
+    src = fw_kd_elf("iofilemgr")
+    buf = bytearray(open(src, "rb").read())
+    _, _, phdrs = parse_elf_phdrs(buf)
+    relocs = decode_sce_reloc_offsets(buf, phdrs)
+    seg0_off, seg0_va = phdrs[0][1], phdrs[0][2]
+
+    patches = [
+        # IofilemgrModuleProcSuspend: skip vfs_process_suspend() so open game FDs survive suspend
+        (0x810002a0, bytes.fromhex("02dd"),
+         assemble_thumb("b.n target", 0x810002a0, {"target": 0x810002a8 | 1})),
+    ]
+    check_no_reloc_overlap("iofilemgr.elf", relocs, seg0_va, patches)
+    patch_bytes_checked(buf, seg0_off, seg0_va, patches, "iofilemgr.elf")
+
+    elf_out = os.path.join(OUT_DIR, "iofilemgr.elf")
+    skprx_out = os.path.join(OUT_DIR, "iofilemgr.skprx")
+    open(elf_out, "wb").write(buf)
+    pack_fself(elf_out, skprx_out, fw_path("fs/os0/kd/iofilemgr.skprx"))
+
+    print(disasm_thumb(buf[seg0_off + (0x8100029a - seg0_va):seg0_off + (0x810002ac - seg0_va)], 0x8100029a))
+    print(f"  -> wrote {skprx_out} ({os.path.getsize(skprx_out)} bytes)")
     return skprx_out
 
 
@@ -1366,6 +1420,22 @@ def build_appmgr():
     assert len(title_id_patch) <= len(title_id_orig) and (len(title_id_patch) & 1) == 0
     title_id_patch += b"\x00\xbf" * ((len(title_id_orig) - len(title_id_patch)) // 2)
 
+    resume_cave_va = c["resume_cave_va"]
+    resume_cave = assemble_cave_file(
+        os.path.join(CAVES_DIR, "appmgr_resume_cave.S"),
+        resume_cave_va,
+        defsyms={
+            "appmgr_lock_mutex":                   c["lock_mutex"],     # ARM import stub
+            "appmgr_unlock_mutex":                 c["unlock_mutex"],   # ARM import stub
+            "appmgr_get_thread_id":                c["get_tid"],        # ARM import stub
+            "appmgr_set_audio_ports_disabled":     0x81008d60 | 1,
+            "appmgr_device_refresh_display":       0x81008e18 | 1,
+            "appmgr_set_bgm_enabled":              0x810092c4 | 1,
+            "appmgr_set_power_save_mode_internal": 0x81009a10 | 1,
+            "appmgr_update_active_app_state":      0x8100e2fc | 1,
+        },
+    )
+
     patches = [
         (c["sr1"][0], bytes.fromhex(c["sr1"][1]), assemble_thumb("movs r0, #0; nop", c["sr1"][0])),
         (c["sr2"][0], bytes.fromhex(c["sr2"][1]), assemble_thumb("movs r0, #0; nop", c["sr2"][0])),
@@ -1373,6 +1443,9 @@ def build_appmgr():
         (c["grow"],   bytes.fromhex("09d0"), assemble_thumb("b.n target", c["grow"], {"target": c["grow_dst"] | 1})),
         (c["tid"],    title_id_orig, title_id_patch),
         (c["fios"],   bytes.fromhex("f3d1"), assemble_thumb("b.n target", c["fios"], {"target": c["fios_dst"] | 1})),
+        # _sceAppMgrSystemResume: restore audio/BGM/power-save/display before updateActiveAppState()
+        (0x8100a87c,  bytes.fromhex("03f03efd"),
+         assemble_thumb("bl target", 0x8100a87c, {"target": resume_cave_va | 1})),
     ]
     if c["non_pfs"] is not None:
         np_va, np_orig = c["non_pfs"]
@@ -1380,6 +1453,7 @@ def build_appmgr():
 
     check_no_reloc_overlap("appmgr.elf", relocs, seg0_va, patches)
     patch_bytes_checked(buf, seg0_off, seg0_va, patches, "appmgr.elf")
+    append_seg0_cave(buf, resume_cave_va, resume_cave, "appmgr.elf")
 
     elf_out = os.path.join(OUT_DIR, "appmgr.elf")
     skprx_out = os.path.join(OUT_DIR, "appmgr.skprx")
@@ -1389,6 +1463,8 @@ def build_appmgr():
     for va, _, _ in patches[:3]:
         print(disasm_thumb(buf[seg0_off + (va - seg0_va):seg0_off + (va - seg0_va) + 12], va))
     print(disasm_thumb(buf[seg0_off + (c["grow"] - seg0_va) - 4:seg0_off + (c["grow"] - seg0_va) + 26], c["grow"] - 4))
+    print("  -- appmgr resume cave --")
+    print(disasm_thumb(resume_cave, resume_cave_va))
     print(f"  -> wrote {skprx_out} ({os.path.getsize(skprx_out)} bytes)")
     return skprx_out
 
@@ -1449,6 +1525,7 @@ def main():
     authmgr = build_authmgr()
     sdif = build_sdif()
     sdstor = build_sdstor()
+    iofilemgr = build_iofilemgr()
     modulemgr = build_modulemgr()
 
     sysstatemgr = build_sysstatemgr("ur0:gameos/psp2config.txt", "sysstatemgr")
@@ -1473,6 +1550,7 @@ def main():
         ("os0:kd/acmgr.skprx",     acmgr),
         ("os0:kd/sdif.skprx",      sdif),
         ("os0:kd/sdstor.skprx",    sdstor),
+        ("os0:kd/iofilemgr.skprx", iofilemgr),
         ("os0:kd/authmgr.skprx",   authmgr),
         ("os0:kd/modulemgr.skprx", modulemgr),
     ]

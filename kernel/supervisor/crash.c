@@ -1,4 +1,9 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * GameOS kernel crash handler and on-screen diagnostic dump
+ *
+ * Copyright (C) 2026 shoui520
+ */
 
 #include <stdarg.h>
 #include <stddef.h>

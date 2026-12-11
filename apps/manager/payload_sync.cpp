@@ -1,4 +1,9 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * GameOS Manager firmware payload synchronization and installation
+ *
+ * Copyright (C) 2026 shoui520
+ */
 
 #include "payload_sync.h"
 

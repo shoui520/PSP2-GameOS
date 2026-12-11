@@ -3,6 +3,8 @@
  * Weak VitaSDK syscall stubs for GameosLoader (stock Enso) and GameosRuntime
  * (GameOS).
  *
+ * Copyright (C) 2026 shoui520
+ *
  * Each `.vitalink.fstubs.<Library>` entry is a 3-word descriptor consumed by
  * `vita-elf-create` when generating the Sony ELF (VELF) import table:
  *

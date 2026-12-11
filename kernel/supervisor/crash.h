@@ -1,4 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * GameOS kernel crash handler interface
+ *
+ * Copyright (C) 2026 shoui520
+ */
 
 #pragma once
 

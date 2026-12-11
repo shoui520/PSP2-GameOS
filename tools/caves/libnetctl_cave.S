@@ -3,6 +3,8 @@
  * libnetctl_cave.S - Thumb-2 cave for 3.65-CEX vs0:sys/external/libnetctl.elf
  * (appended at seg0+0xc3b0).
  *
+ * Copyright (C) 2026 shoui520
+ *
  * Vector table:
  *   +0x00: cave_get_svc - returns &g_offline_svc with a relocated vtable
  *          pointing at offline_request() so every netCtlIpc*() call completes

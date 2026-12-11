@@ -27,6 +27,8 @@ modules:
         functions:
           gameosGetPhyMemPartAll: 0x021053DD
           gameosGetPhyMemPartInfoByID: 0x029F5989
+          gameosKernelFindClassByName: 0x7D87F706
+          gameosGUIDGetUIDVectorByClass: 0x52137FA3
       SceSysmemForDriver:
         kernel: true
         nid: 0x6F25E18A
@@ -37,6 +39,23 @@ modules:
           gameosKernelAllocMemBlock: 0xC94850C9
           gameosKernelGetMemBlockBase: 0xA841EDDA
           gameosKernelFreeMemBlock: 0x009E1C61
+          gameosKernelProcessGetContext: 0x2ECF7944
+          gameosKernelVAtoPA: 0x8D160E65
+      SceCpuForDriver:
+        kernel: true
+        nid: 0x40ECDB0E
+        functions:
+          gameosKernelDcacheCleanInvalidateRange: 0x364E68A4
+      SceSblAIMgrForDriver:
+        kernel: true
+        nid: 0xFD00C69A
+        functions:
+          gameosSblAimgrIsGenuineDolce: 0xC6E83F34
+      SceSysrootForKernel:
+        kernel: true
+        nid: 0x3691DA45
+        functions:
+          gameosSysrootGetProcessTitleId: 0xEC3124A3
       SceSysrootForDriver:
         kernel: true
         nid: 0x2ED7F97A
@@ -44,6 +63,22 @@ modules:
           gameosSysrootSetCoredumpCancel: 0x400B9793
           gameosSysrootSetCoredumpAddThread: 0x9DCD0894
           gameosSysrootSetCoredumpTrigger: 0xDD473B05
+      SceKernelSuspendForDriver:
+        kernel: true
+        nid: 0x7290B21C
+        functions:
+          gameosKernelRegisterSysEventHandler: 0x04C05D10
+          gameosKernelUnregisterSysEventHandler: 0xDD61D621
+  SceIofilemgr:
+    nid: 0x00000000
+    libraries:
+      SceIofilemgrForDriver:
+        kernel: true
+        nid: 0x40FD29C7
+        functions:
+          gameosVfsNotifyDeviceStatus: 0x5B7E5AB8
+          gameosVopInactive: 0x8FB94521
+          gameosVfsFreeVnode: 0x21D57633
   ScePower:
     nid: 0x00000000
     libraries:
@@ -62,6 +97,8 @@ modules:
           gameosPowerGetGpuClockFrequencyInternal: 0x475BCC82
           gameosPowerGetGpuXbarClockFrequency: 0x0A750DEE
           gameosPowerGetDisplayMaxBrightness: 0xD8759B55
+          gameosPowerRequestSuspend: 0xAC32C9CC
+          gameosPowerRequestSoftReset: 0x2875994B
   SceKernelThreadMgr:
     nid: 0x00000000
     libraries:
@@ -76,6 +113,8 @@ modules:
           gameosGetThreadInfoForDebugger: 0xDD8D9429
           gameosIsThreadDebugSuspended: 0xA0B1AB21
           gameosGetThreadIdList: 0xEA7B8AEF
+          gameosKernelLockFastMutex: 0x70627F3A
+          gameosKernelUnlockFastMutex: 0xDB395782
   SceRtc:
     nid: 0x00000000
     libraries:
@@ -102,6 +141,29 @@ modules:
         nid: 0x7823A5D1
         functions:
           gameosCtrlPeekBufferPositive: 0xEA1D3A34
+          gameosCtrlGetActiveProcess: 0xDA07E970
+          gameosCtrlSetProcessBlock: 0x5B708A15
+          gameosCtrlRegisterButtonCallback: 0xFF9D4DD4
+          gameosCtrlUnregisterButtonCallback: 0x4CCB2153
+  SceTouch:
+    nid: 0x00000000
+    libraries:
+      SceTouchForDriver:
+        kernel: true
+        nid: 0xA4A7DAFC
+        functions:
+          gameosTouchSetEnable: 0x328E38B0
+  SceSyscon:
+    nid: 0x00000000
+    libraries:
+      SceSysconForDriver:
+        kernel: true
+        nid: 0x60A35F64
+        functions:
+          gameosSysconResetDevice: 0x14B99945
+          gameosSysconGetHardwareInfo: 0xCBD6D8BC
+          gameosSysconReadScratchPad: 0x299B1CE7
+          gameosSysconWriteScratchPad: 0xE26488B9
   SceDisplay:
     nid: 0x00000000
     libraries:

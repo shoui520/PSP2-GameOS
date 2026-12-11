@@ -17,6 +17,8 @@ add_executable(gameos_loader gameos_loader.c)
 
 target_link_libraries(gameos_loader
   taihenForKernel_stub
+  SceModulemgrForDriver_stub
+  SceSblAIMgrForDriver_stub
   SceSysmemForDriver_stub
   SceSysrootForDriver_stub
   SceSysrootForKernel_stub

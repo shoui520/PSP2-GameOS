@@ -1,6 +1,8 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * Minimal GameOS Booter example.
+ *
+ * Copyright (C) 2026 shoui520
  *
  * When launched from stock LiveArea, the application checks gameosSdkIsGameOS(),
  * validates GameOS installation status, presents the native stock-OS

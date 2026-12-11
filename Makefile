@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 shoui520
 
 # Optional untracked local overrides (local.mk)
 -include local.mk
@@ -23,7 +24,7 @@ DIST        := $(ROOT)/dist
 CMAKE       := VITASDK=$(VITASDK) PATH=$(BIN):$$PATH cmake
 PAF_CMAKE   := VITASDK=$(PAF_VITASDK) FW_DIR=$(FW_365_DIR) CXML_TOOL=$(CXML_TOOL) PATH=$(PAF_BIN):$$PATH cmake
 
-.PHONY: all trampoline nsbl_hooks stubs_360 stubs_365 loader patch supervisor stubs net_ps_stub nid_check memtest sdk sdk_example manager dist clean
+.PHONY: all trampoline load_trampoline savestate nsbl_hooks stubs_360 stubs_365 loader patch supervisor stubs net_ps_stub nid_check memtest sdk sdk_example manager dist clean
 
 all: dist
 
@@ -34,17 +35,46 @@ $(BUILD)/trampoline_bin.h: boot/trampoline/trampoline.S boot/trampoline/trampoli
 	$(OBJCOPY) -O binary $(BUILD)/trampoline.elf $(BUILD)/trampoline.bin
 	xxd -i -n trampoline_bin $(BUILD)/trampoline.bin > $(BUILD)/trampoline_bin.h
 
+load_trampoline: $(BUILD)/load_state_trampoline_bin.h
+$(BUILD)/load_state_trampoline_bin.h: boot/trampoline/load_state_trampoline.S boot/trampoline/trampoline.ld
+	@mkdir -p $(BUILD)
+	$(CC) -mcpu=cortex-a9 -marm -nostdlib -T boot/trampoline/trampoline.ld boot/trampoline/load_state_trampoline.S -o $(BUILD)/load_state_trampoline.elf
+	$(OBJCOPY) -O binary $(BUILD)/load_state_trampoline.elf $(BUILD)/load_state_trampoline.bin
+	xxd -i -n load_state_trampoline_bin $(BUILD)/load_state_trampoline.bin > $(BUILD)/load_state_trampoline_bin.h
+
+SAVESTATE_SRCS := \
+	boot/savestate/start.S \
+	boot/savestate/main.c \
+	boot/savestate/hw_syscon.c \
+	boot/savestate/sdif1.c \
+	boot/savestate/lz4_tiny.c \
+	boot/savestate/ff_ro/ff.c \
+	boot/savestate/ff_ro/diskio.c \
+	boot/savestate/ff_ro/ff_ascii_uni.c
+
+savestate: $(BUILD)/savestate_bin.h
+$(BUILD)/savestate_bin.h: $(SAVESTATE_SRCS) boot/savestate/savestate.ld include/gameos_savestate.h \
+                          boot/savestate/hw_syscon.h boot/savestate/sdif1.h boot/savestate/lz4_tiny.h \
+                          boot/savestate/ff_ro/ffconf.h boot/savestate/ff_ro/diskio.h
+	@mkdir -p $(BUILD)
+	$(CC) -mcpu=cortex-a9 -marm -mgeneral-regs-only -O2 -ffreestanding -fno-builtin -fno-stack-protector \
+	      -nostdlib -Wall -Wextra -Wno-unused-parameter -Iboot/savestate/ff_ro \
+	      -T boot/savestate/savestate.ld $(SAVESTATE_SRCS) -lgcc -o $(BUILD)/savestate.elf
+	$(OBJCOPY) -O binary $(BUILD)/savestate.elf $(BUILD)/savestate.bin
+	xxd -i -n savestate_bin $(BUILD)/savestate.bin > $(BUILD)/savestate_bin.h
+	@$(BIN)/arm-vita-eabi-size $(BUILD)/savestate.elf
+
 nsbl_hooks: $(BUILD)/nsbl_hooks_360.bin $(BUILD)/nsbl_hooks_365.bin
 $(BUILD)/nsbl_hooks_365.bin: boot/nsbl_hooks/nsbl_hooks.c boot/nsbl_hooks/nsbl_hooks.ld include/gameos_shared.h
 	@mkdir -p $(BUILD)
-	$(CC) -mcpu=cortex-a9 -mthumb -Os -ffreestanding -fno-builtin -fno-stack-protector \
+	$(CC) -mcpu=cortex-a9 -mthumb -mgeneral-regs-only -Os -ffreestanding -fno-builtin -fno-stack-protector \
 	      -fno-zero-initialized-in-bss -nostdlib -Wall -Wextra -DGAMEOS_BUILD_FW_365 \
 	      -T boot/nsbl_hooks/nsbl_hooks.ld boot/nsbl_hooks/nsbl_hooks.c -o $(BUILD)/nsbl_hooks_365.elf
 	$(OBJCOPY) -O binary $(BUILD)/nsbl_hooks_365.elf $(BUILD)/nsbl_hooks_365.bin
 
 $(BUILD)/nsbl_hooks_360.bin: boot/nsbl_hooks/nsbl_hooks.c boot/nsbl_hooks/nsbl_hooks.ld include/gameos_shared.h
 	@mkdir -p $(BUILD)
-	$(CC) -mcpu=cortex-a9 -mthumb -Os -ffreestanding -fno-builtin -fno-stack-protector \
+	$(CC) -mcpu=cortex-a9 -mthumb -mgeneral-regs-only -Os -ffreestanding -fno-builtin -fno-stack-protector \
 	      -fno-zero-initialized-in-bss -nostdlib -Wall -Wextra -DGAMEOS_BUILD_FW_360 \
 	      -T boot/nsbl_hooks/nsbl_hooks.ld boot/nsbl_hooks/nsbl_hooks.c -o $(BUILD)/nsbl_hooks_360.elf
 	$(OBJCOPY) -O binary $(BUILD)/nsbl_hooks_360.elf $(BUILD)/nsbl_hooks_360.bin
@@ -63,7 +93,7 @@ $(BUILD)/stubs_360/libSceProcessmgrForDriver_stub.a: include/stubs_360.yml
 	$(BIN)/vita-libs-gen include/stubs_360.yml $(BUILD)/stubs_360
 	$(MAKE) -C $(BUILD)/stubs_360 ARCH=$(BIN)/arm-vita-eabi
 
-loader: trampoline
+loader: trampoline load_trampoline savestate
 	$(CMAKE) -S boot/loader -B $(BUILD)/boot/loader
 	$(CMAKE) --build $(BUILD)/boot/loader
 
@@ -77,7 +107,7 @@ stubs: stubs_360 stubs_365
 	$(CMAKE) -S kernel/stubs -B $(BUILD)/kernel/stubs_360 -DGAMEOS_BUILD_DIR=$(BUILD) -DGAMEOS_FW=360
 	$(CMAKE) --build $(BUILD)/kernel/stubs_360
 
-supervisor: stubs
+supervisor: stubs savestate
 	$(CMAKE) -S kernel/supervisor -B $(BUILD)/kernel/supervisor_365 -DGAMEOS_BUILD_DIR=$(BUILD) -DGAMEOS_FW=365
 	$(CMAKE) --build $(BUILD)/kernel/supervisor_365
 	$(CMAKE) -S kernel/supervisor -B $(BUILD)/kernel/supervisor_360 -DGAMEOS_BUILD_DIR=$(BUILD) -DGAMEOS_FW=360

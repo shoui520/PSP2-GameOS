@@ -2,6 +2,8 @@
 /*
  * ARMv7 4-core warm-reset resume trampoline.
  *
+ * Copyright (C) 2026 shoui520
+ *
  * Entered on all 4 cores from SKBL's compatSramResume at VA == PA == B
  * (1 MiB aligned PhyCont buffer) in ARM Supervisor mode with IRQs masked
  * and our 1:1 non-cacheable L1 page table active in TTBR0.

@@ -3,6 +3,8 @@
  * sysmodule_net_cave.S - Thumb-2 cave for 3.65-CEX bootimage/sysmodule.elf
  * (appended at seg0+0x2d80).
  *
+ * Copyright (C) 2026 shoui520
+ *
  * Called via bl from 0x8100003e inside sysmoduleLoadLib(), replacing the
  * second memcpy(proc->path + prefixLen, lib->name, lib->nameLen).
  * When loading "libnetctl.suprx", rewrites proc->path (r7) to

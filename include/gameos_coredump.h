@@ -1,4 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * 3.60/3.65-CEX SceCoredump trigger structures and constants
+ *
+ * Copyright (C) 2026 shoui520
+ */
 
 #pragma once
 

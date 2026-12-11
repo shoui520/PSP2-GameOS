@@ -1,8 +1,14 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * GameOS kernel supervisor module
+ *
+ * Copyright (C) 2026 shoui520
+ */
 
 #include <stdarg.h>
 #include <stdint.h>
 #include <psp2kern/appmgr.h>
+#include <psp2kern/ctrl.h>
 #include <psp2kern/io/devctl.h>
 #include <psp2kern/io/fcntl.h>
 #include <psp2kern/io/stat.h>
@@ -11,17 +17,30 @@
 #include <psp2kern/kernel/processmgr.h>
 #include <psp2kern/kernel/sysclib.h>
 #include <psp2kern/kernel/threadmgr.h>
-#include <psp2kern/kernel/threadmgr/callback.h>
+#include <psp2kern/kernel/threadmgr/event_flags.h>
 #include <psp2kern/power.h>
 
 #include "../../include/gameos_365_api.h"
+#include "../../include/gameos_shared.h"
 #include "crash.h"
 #include "overlay.h"
+#include "savestate.h"
 
 #define DEFAULT_TARGET_APP		"ux0:app/GMOS00000/memtest.self"
 #define BOOT_CFG_PATH			"ur0:gameos/boot.cfg"
 #define UR0_LOG_PATH			"ur0:gameos/gameos_log.txt"
 #define UX0_LOG_PATH			"ux0:data/gameos_log.txt"
+
+/* universal hardware escape hatch: L + PS + SELECT
+ * Raw SceCtrl button-change callbacks report Vita physical L as SCE_CTRL_L1
+ * (0x400), whereas DS3/DS4 L2 uses SCE_CTRL_LTRIGGER (0x100); accept either. */
+#define ESCAPE_COMBO_BASE		(GAMEOS_CTRL_PSBUTTON | SCE_CTRL_SELECT)
+#define ESCAPE_COMBO_L			(SCE_CTRL_L1 | SCE_CTRL_LTRIGGER)
+#define ESCAPE_COMBO_MASK		(ESCAPE_COMBO_BASE | ESCAPE_COMBO_L)
+#define ESCAPE_EVF_TRIGGER		0x00000001u
+#define ESCAPE_EVF_STOP			0x00000002u
+
+#define INVALID_UID				(-1)
 
 enum {
 	SUPERVISOR_OK             =  0,
@@ -52,17 +71,20 @@ enum {
 
 	BOOT_SETTLE_US            = 600 * 1000,
 	POWER_PUSH_TIME_US        = 500 * 1000,
+	ESCAPE_FORCE_DELAY_US     = 1500 * 1000,
 	FAIL_RESET_DELAY_US       = 3000 * 1000,
 	BANNER_RESET_DELAY_US     = 1000 * 1000,
 	EXIT_FLUSH_DELAY_US       = 150 * 1000,
 
+	ESCAPE_THREAD_PRIO        = 0x20,
+	ESCAPE_THREAD_STACK       = 0x1000,
 	MAIN_THREAD_PRIO          = 0x60,
 	MAIN_THREAD_STACK         = 0x4000,
 };
 
 typedef enum {
 	EXIT_APP_ENDED    = 0,
-	EXIT_POWER_BUTTON = 1,
+	EXIT_OSD_REQUEST  = 1,
 	EXIT_APP_CRASHED  = 2,
 } ExitReason;
 
@@ -107,10 +129,20 @@ static GameosVfsMountData g_uma0_xmc = {
 };
 
 static char              g_log_buf[8192];
-static int               g_log_len        = 0;
-static int               g_ux0_ready      = 0;
-static volatile int      g_exit_requested = 0;
-static volatile uint32_t g_exit_cb_arg    = 0;
+static int               g_log_len          = 0;
+static int               g_ux0_ready        = 0;
+static int               g_ux0_is_sd2vita   = 0;
+static int               g_uma0_ready       = 0;
+static int               g_has_net_ps       = 0;
+static volatile int      g_exit_requested   = 0;
+static volatile uint32_t g_resume_count     = 0;
+
+/* suspend/resume sysevent & universal escape hatch state */
+static SceUID            g_sysevent_uid     = INVALID_UID;
+static SceUID            g_escape_evf       = INVALID_UID;
+static SceUID            g_escape_tid       = INVALID_UID;
+static int               g_escape_ctrl_slot = INVALID_UID;
+static volatile int      g_escape_triggered = 0;
 
 static void write_log_file(const char *path, const char *sync_dev)
 {
@@ -384,12 +416,16 @@ static int setup_sd2vita_storage(void)
 		log_printf("[storage] mount ux0: (gcd-lp-act-entire) = 0x%08x\n", ret);
 	}
 
-	if (ret >= 0)
-		g_ux0_ready = 1;
+	if (ret >= 0) {
+		g_ux0_ready      = 1;
+		g_ux0_is_sd2vita = 1;
+	}
 
 	if (mp_uma0 && has_xmc) {
 		ksceIoUmount(MNT_ID_UMA0, 1, 0, 0);
 		int m_uma = redirect_mount(mp_uma0, MNT_ID_UMA0, &g_uma0_xmc);
+		if (m_uma >= 0)
+			g_uma0_ready = 1;
 		log_printf("[storage] mount uma0: (xmc) = 0x%08x\n", m_uma);
 	}
 
@@ -463,31 +499,148 @@ static int init_rtc_timezone(void)
 	return (int)is_12h;
 }
 
-static int power_cb(int notifyId, int notifyCount, int powerInfo, void *common)
+/* suspend/resume sysevent handler */
+
+static int gameos_sys_event_handler(int resume, int eventid, void *args, void *opt)
 {
-	(void)notifyId;
-	(void)notifyCount;
-	(void)common;
+	(void)args;
+	(void)opt;
 
-	const uint32_t exit_mask =
-		GAMEOS_POWER_CB_POWER_PRESS |
-		GAMEOS_POWER_CB_POWER_HOLD |
-		GAMEOS_POWER_CB_PS_POWER_PRESS |
-		GAMEOS_POWER_CB_PS_START_PRESS;
+	uint32_t ev = (uint32_t)eventid;
 
-	uint32_t info = (uint32_t)powerInfo;
-	if (info & exit_mask) {
-		g_exit_cb_arg    = info;
-		g_exit_requested = 1;
+	if (resume == 0 && ev == GAMEOS_SYSEVENT_SUSPEND_FLUSH) {
+		gameos_overlay_on_suspend();
+		if (g_ux0_ready)
+			ksceIoSync("ux0:", 0);
+		ksceIoSync("ur0:", 0);
+		return 0;
+	}
+
+	if (resume == 0 && ev == GAMEOS_SYSEVENT_SUSPEND_COMMIT) {
+		gameos_savestate_on_sysevent(0, eventid);
+		return 0;
+	}
+
+	if (resume == 1 && ev == GAMEOS_SYSEVENT_RESUME_START) {
+		gameos_savestate_on_sysevent(1, eventid);
+		return 0;
+	}
+
+	if (resume == 1 && ev == GAMEOS_SYSEVENT_RESUME_COMPLETE) {
+		g_resume_count++;
+		gameos_overlay_on_resume();
+		if (g_uma0_ready)
+			gameosVfsNotifyDeviceStatus(MNT_ID_UMA0);
+		gameos_savestate_on_sysevent(1, eventid);
+		return 0;
 	}
 
 	return 0;
 }
 
+/* universal L + PS + SELECT hardware escape hatch */
+
+static void escape_ctrl_cb(uint32_t buttons, uint32_t previous, void *arg)
+{
+	(void)previous;
+	(void)arg;
+
+	if ((buttons & ESCAPE_COMBO_BASE) != ESCAPE_COMBO_BASE)
+		return;
+	if ((buttons & ESCAPE_COMBO_L) == 0u)
+		return;
+	if (g_escape_triggered)
+		return;
+
+	g_escape_triggered = 1;
+
+	/* Wake kernel-PID watchdog thread (guaranteed to pass ScePower PID check) */
+	if (g_escape_evf >= 0)
+		ksceKernelSetEventFlag(g_escape_evf, ESCAPE_EVF_TRIGGER);
+
+	/* Best-effort immediate request when IRQ interrupted a kernel thread */
+	kscePowerRequestColdReset();
+}
+
+static int escape_watchdog_thread(SceSize args, void *argp)
+{
+	(void)args;
+	(void)argp;
+
+	SceUInt32 out_pat = 0;
+	int ret = ksceKernelWaitEventFlag(
+		g_escape_evf,
+		ESCAPE_EVF_TRIGGER | ESCAPE_EVF_STOP,
+		SCE_EVENT_WAITOR,
+		&out_pat,
+		NULL);
+	if (ret < 0 || (out_pat & ESCAPE_EVF_STOP) != 0)
+		return 0;
+
+	/* Issue cold reset from kernel-PID thread context */
+	kscePowerRequestColdReset();
+
+	/* if ScePowerMain is wedged and did not cold-reset in 1.5s, force Syscon reset */
+	ksceKernelDelayThread(ESCAPE_FORCE_DELAY_US);
+	gameosSysconResetDevice();
+	return 0;
+}
+
+static void start_escape_hatch(void)
+{
+	g_escape_triggered = 0;
+	g_escape_evf       = ksceKernelCreateEventFlag("SceGameOSEscapeEvf", 0, 0, NULL);
+
+	if (g_escape_evf >= 0) {
+		g_escape_tid = ksceKernelCreateThread(
+			"SceGameOSEscape",
+			escape_watchdog_thread,
+			ESCAPE_THREAD_PRIO,
+			ESCAPE_THREAD_STACK,
+			0, 0, NULL);
+		if (g_escape_tid >= 0)
+			ksceKernelStartThread(g_escape_tid, 0, NULL);
+	}
+
+	g_escape_ctrl_slot = gameosCtrlRegisterButtonCallback(
+		ESCAPE_COMBO_MASK, escape_ctrl_cb, NULL, NULL);
+
+	log_printf(
+		"[escape] slot=%d evf=0x%08x thr=0x%08x combo=0x%08x\n",
+		g_escape_ctrl_slot, g_escape_evf, g_escape_tid, ESCAPE_COMBO_MASK);
+}
+
+static void stop_escape_hatch(void)
+{
+	if (g_escape_ctrl_slot >= 0) {
+		gameosCtrlUnregisterButtonCallback((unsigned int)g_escape_ctrl_slot);
+		g_escape_ctrl_slot = INVALID_UID;
+	}
+
+	if (g_escape_evf >= 0)
+		ksceKernelSetEventFlag(g_escape_evf, ESCAPE_EVF_STOP);
+
+	if (g_escape_tid >= 0) {
+		ksceKernelWaitThreadEnd(g_escape_tid, NULL, NULL);
+		ksceKernelDeleteThread(g_escape_tid);
+		g_escape_tid = INVALID_UID;
+	}
+
+	if (g_escape_evf >= 0) {
+		ksceKernelDeleteEventFlag(g_escape_evf);
+		g_escape_evf = INVALID_UID;
+	}
+}
+
+static void osd_exit_cb(void)
+{
+	g_exit_requested = 1;
+}
+
 static void configure_power_for_gameos(void)
 {
-	/* disable standby on POWER press/hold and clear idle timers so POWER exits cleanly */
-	int r0 = gameosPowerSetPrimarySwMode(0);
+	/* enable native short-press POWER suspend/resume; keep idle timers off */
+	int r0 = gameosPowerSetPrimarySwMode(GAMEOS_POWER_SW_MODE_PRESS_SUSPEND);
 	int r1 = gameosPowerSetSecondarySwMode(0);
 	int r2 = gameosPowerSetStandbyPushTime(POWER_PUSH_TIME_US);
 	int t0 = gameosPowerSetIdleTimerInterval(0, 0);
@@ -509,12 +662,9 @@ static void configure_power_for_gameos(void)
 		gpu_mp,
 		gameosPowerGetGpuXbarClockFrequency());
 
-	SceUID cbid = ksceKernelCreateCallback("SceGameOSPowerCb", 0, power_cb, NULL);
-	if (cbid < 0)
-		return;
-
-	int r = kscePowerRegisterCallback(cbid);
-	log_printf("[power] RegisterCallback cbid=0x%08x ret=0x%08x\n", cbid, r);
+	g_sysevent_uid = gameosKernelRegisterSysEventHandler(
+		"SceGameOS", gameos_sys_event_handler, NULL);
+	log_printf("[power] RegisterSysEventHandler uid=0x%08x\n", g_sysevent_uid);
 }
 
 static void log_all_phymemparts(void)
@@ -618,8 +768,10 @@ static void log_kernel_plugins(void)
 			has_fd = 1;
 		else if (strcmp(info.module_name, "CapUnlocker") == 0)
 			has_cap = 1;
-		else if (strcmp(info.module_name, "SceNetPs") == 0)
-			has_net = 1;
+		else if (strcmp(info.module_name, "SceNetPs") == 0) {
+			has_net      = 1;
+			g_has_net_ps = 1;
+		}
 	}
 
 	log_printf(
@@ -627,14 +779,13 @@ static void log_kernel_plugins(void)
 		(unsigned)num, has_net, has_tai, has_ku, has_fd, has_cap);
 }
 
-static SceUID launch_target_app(int storage_ret)
+static SceUID launch_target_app(int storage_ret, char *out_target, size_t out_target_sz)
 {
-	char target[256];
-	read_boot_target(target, sizeof(target));
-	log_printf("[launch] target='%s' storage_ret=0x%08x\n", target, storage_ret);
+	read_boot_target(out_target, out_target_sz);
+	log_printf("[launch] target='%s' storage_ret=0x%08x\n", out_target, storage_ret);
 
 	SceIoStat st;
-	int sret = ksceIoGetstat(target, &st);
+	int sret = ksceIoGetstat(out_target, &st);
 	log_printf("[launch] stat target: ret=0x%08x size=%u\n", sret, (unsigned)st.st_size);
 	log_flush();
 
@@ -643,7 +794,7 @@ static SceUID launch_target_app(int storage_ret)
 	opt.size = sizeof(opt);
 
 	SceUID pid = ksceAppMgrLaunchAppByPath(
-		target, NULL, 0, 0, (const SceAppMgrLaunchParam *)&opt, NULL);
+		out_target, NULL, 0, 0, (const SceAppMgrLaunchParam *)&opt, NULL);
 	log_printf("[launch] ksceAppMgrLaunchAppByPath -> pid/err=0x%08x\n", pid);
 	log_flush();
 
@@ -675,8 +826,8 @@ static ExitReason wait_for_app_exit(SceUID pid)
 		}
 
 		if (g_exit_requested) {
-			log_printf("[exit] power button/hotkey triggered (0x%08x) -> cold reset\n", g_exit_cb_arg);
-			return EXIT_POWER_BUTTON;
+			log_printf("[exit] OSD exit requested (resumes=%u) -> cold reset\n", (unsigned)g_resume_count);
+			return EXIT_OSD_REQUEST;
 		}
 
 		int pstatus = 0;
@@ -692,8 +843,8 @@ static ExitReason wait_for_app_exit(SceUID pid)
 		}
 
 		log_printf(
-			"[exit] app pid=0x%08x ended (ret=0x%08x st=%d) -> cold reset\n",
-			pid, psret, pstatus);
+			"[exit] app pid=0x%08x ended (ret=0x%08x st=%d resumes=%u) -> cold reset\n",
+			pid, psret, pstatus, (unsigned)g_resume_count);
 		return EXIT_APP_ENDED;
 	}
 }
@@ -718,6 +869,26 @@ static int gameos_main_thread(SceSize args, void *argp)
 	int storage_ret = setup_sd2vita_storage();
 	int is_12h      = init_rtc_timezone();
 
+	uint32_t active_profile = g_has_net_ps ? GAMEOS_PROFILE_NETWORK : GAMEOS_PROFILE_DEFAULT;
+	GameosBudgetInfo gbi;
+	memset(&gbi, 0, sizeof(gbi));
+	gbi.size = sizeof(gbi);
+	if (gameosGetBudgetInfo(g_budget_game, &gbi) == 0 &&
+	    gbi.part[GAMEOS_BUDGET_PART_PHYCONT].psize >= (16u * 1024u * 1024u))
+		active_profile |= 1u;
+
+	int ss_ret = gameos_savestate_init(
+		g_ux0_is_sd2vita,
+		active_profile,
+		g_budget_kernel,
+		g_budget_shell,
+		g_budget_game,
+		gameos_overlay_show_toast);
+	log_printf("[savestate] init=%d sd2vita=%d profile=%u\n",
+	           ss_ret, g_ux0_is_sd2vita, (unsigned)active_profile);
+
+	gameos_overlay_set_callbacks(osd_exit_cb, gameos_savestate_save);
+
 	GameosOverlayLog ovl;
 	gameos_overlay_start(is_12h, &ovl);
 	log_printf(
@@ -728,23 +899,37 @@ static int gameos_main_thread(SceSize args, void *argp)
 		ovl.primary_head, ovl.display_hook_uid, ovl.buf_uid, ovl.thread_uid);
 
 	configure_power_for_gameos();
+	start_escape_hatch();
 	gameos_crash_init();
 	log_flush();
 
-	SceUID pid = launch_target_app(storage_ret);
+	char target_path[256];
+	memset(target_path, 0, sizeof(target_path));
+
+	SceUID pid = launch_target_app(storage_ret, target_path, sizeof(target_path));
 	if (pid < 0) {
 		log_printf("[exit] launch failed; cold-resetting to stock in 3s...\n");
 		log_flush();
 		gameos_crash_shutdown();
+		gameos_savestate_shutdown();
+		stop_escape_hatch();
+		if (g_sysevent_uid >= 0) {
+			gameosKernelUnregisterSysEventHandler(g_sysevent_uid);
+			g_sysevent_uid = INVALID_UID;
+		}
 		gameos_overlay_stop();
 		ksceKernelDelayThreadCB(FAIL_RESET_DELAY_US);
 		kscePowerRequestColdReset();
 		return 0;
 	}
 
+	gameos_overlay_set_app_pid(pid);
+	gameos_savestate_set_active_game(pid, target_path);
+
 	ExitReason reason = wait_for_app_exit(pid);
 
 	if (reason == EXIT_APP_CRASHED) {
+		gameos_overlay_on_suspend();
 		gameos_crash_handle(g_ux0_ready, &g_exit_requested);
 		char summary[192];
 		gameos_crash_format_summary(summary, sizeof(summary));
@@ -752,7 +937,7 @@ static int gameos_main_thread(SceSize args, void *argp)
 		gameos_crash_shutdown();
 		log_flush();
 		ksceKernelDelayThread(EXIT_FLUSH_DELAY_US);
-	} else if (reason == EXIT_POWER_BUTTON) {
+	} else if (reason == EXIT_OSD_REQUEST) {
 		gameos_crash_shutdown();
 		gameos_overlay_show_exiting(pid);
 		log_flush();
@@ -763,6 +948,13 @@ static int gameos_main_thread(SceSize args, void *argp)
 		gameos_overlay_stop();
 		log_flush();
 		ksceKernelDelayThread(EXIT_FLUSH_DELAY_US);
+	}
+
+	gameos_savestate_shutdown();
+	stop_escape_hatch();
+	if (g_sysevent_uid >= 0) {
+		gameosKernelUnregisterSysEventHandler(g_sysevent_uid);
+		g_sysevent_uid = INVALID_UID;
 	}
 
 	kscePowerRequestColdReset();

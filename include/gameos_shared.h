@@ -1,4 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * Shared ABI, firmware constants, and boot bundle structures for GameOS
+ *
+ * Copyright (C) 2026 shoui520
+ */
 
 #pragma once
 
@@ -100,7 +105,7 @@ typedef enum GameosProfile {
 
 /* real (unspoofed) CEX firmware identifiers */
 #define GAMEOS_FW_UNKNOWN			0x00000000u
-#define GAMEOS_FW_360				0x03600000u
+#define GAMEOS_FW_360				0x03600011u
 #define GAMEOS_FW_365				0x03650011u
 
 #define GAMEOS_NSBL_DEFAULT_PATH	"ur0:gameos/nsbl.bin"

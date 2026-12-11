@@ -1,4 +1,9 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * GameOS Manager PAF user interface
+ *
+ * Copyright (C) 2026 shoui520
+ */
 
 #include <limits>
 #include <stdint.h>
@@ -10,6 +15,7 @@
 
 #include "app_scanner.h"
 #include "payload_sync.h"
+#include "savestate_mgr.h"
 
 using namespace paf;
 using namespace paf::ui;
@@ -140,16 +146,18 @@ static const float DEV_NOTICE_POS_X   = -465.0f;
 static const float DEV_NOTICE_POS_Y   = -252.0f;
 
 enum PageKind {
-	PAGE_ROOT   = 0,
-	PAGE_MANAGE = 1,
-	PAGE_START  = 2,
-	PAGE_APPS   = 3,
+	PAGE_ROOT       = 0,
+	PAGE_MANAGE     = 1,
+	PAGE_START      = 2,
+	PAGE_APPS       = 3,
+	PAGE_SAVESTATES = 4,
 };
 
 enum RowValueKind {
-	ROW_VAL_NONE    = 0,
-	ROW_VAL_MANAGE  = 1,
-	ROW_VAL_PROFILE = 2,
+	ROW_VAL_NONE       = 0,
+	ROW_VAL_MANAGE     = 1,
+	ROW_VAL_PROFILE    = 2,
+	ROW_VAL_SAVESTATES = 3,
 };
 
 enum PendingAction {
@@ -157,12 +165,14 @@ enum PendingAction {
 	ACT_DO_DELETE,
 	ACT_OPEN_SELECT_APP,
 	ACT_LAUNCH_SELECTED_APP,
+	ACT_LOAD_SELECTED_STATE,
 };
 
 enum WorkerKind {
 	WORK_NONE = 0,
 	WORK_INSTALL,
 	WORK_DELETE,
+	WORK_LOAD_STATE,
 };
 
 enum MetaState {
@@ -197,9 +207,17 @@ static PageSlot  g_stack[MAX_NAV_DEPTH];
 static int       g_stack_depth         = 0;
 static SceUInt64 g_transition_until_us = 0;
 
-static Text         *g_root_manage_val   = NULL;
-static Text         *g_start_profile_val = NULL;
-static GameosProfile g_selected_profile  = GAMEOS_PROFILE_DEFAULT;
+static Text         *g_root_manage_val     = NULL;
+static Text         *g_start_profile_val   = NULL;
+static Text         *g_start_savestate_val = NULL;
+static GameosProfile g_selected_profile    = GAMEOS_PROFILE_DEFAULT;
+
+static GameosSaveStateItem            g_savestates[GAMEOS_MAX_SAVESTATES];
+static int                            g_savestate_count  = 0;
+static int                            g_selected_ss_idx  = INVALID_APP_IDX;
+static intrusive_ptr<graph::Surface> *g_ss_surfaces      = NULL;
+static char                           g_load_err[192];
+static int                            g_load_requested   = 0;
 
 static int      g_popup_open        = 0;
 static uint32_t g_popup_seq         = 0;
@@ -634,6 +652,13 @@ static int manage_worker_thread(SceSize args, void *argp)
 	} else if (g_worker_kind == WORK_DELETE) {
 		g_delete_err[0] = '\0';
 		g_worker_ret    = gameos_delete(g_delete_err, sizeof(g_delete_err));
+	} else if (g_worker_kind == WORK_LOAD_STATE) {
+		g_load_err[0] = '\0';
+		if (g_selected_ss_idx >= 0 && g_selected_ss_idx < g_savestate_count)
+			g_worker_ret = gameos_restore_savestate_savedata(
+				&g_savestates[g_selected_ss_idx], g_load_err, sizeof(g_load_err));
+		else
+			g_worker_ret = -1;
 	}
 
 	g_worker_done = 1;
@@ -649,7 +674,8 @@ static void start_manage_worker(WorkerKind kind)
 	g_worker_done = 0;
 	g_worker_ret  = 0;
 
-	show_waiting_dialog(L"Please wait...");
+	show_waiting_dialog(
+		(kind == WORK_LOAD_STATE) ? L"Restoring savedata..." : L"Please wait...");
 
 	SceUID tid = sceKernelCreateThread(
 		"GameOSManage", manage_worker_thread, MANAGE_THR_PRIO, WORKER_STACK_SZ, 0, 0, NULL);
@@ -663,6 +689,7 @@ static void push_page(PageKind kind);
 static void pop_page(void);
 static void refresh_root_status(void);
 static void refresh_profile_value(void);
+static void refresh_savestate_value(void);
 static void open_profile_popup(void);
 static void close_profile_popup(void);
 
@@ -747,6 +774,98 @@ static void on_start_profile_clicked(int32_t type, Handler *self, Event *e, void
 
 	record_top_focus(self);
 	open_profile_popup();
+}
+
+static void on_start_savestates_clicked(int32_t type, Handler *self, Event *e, void *userdata)
+{
+	(void)type; (void)e; (void)userdata;
+	if (input_is_locked())
+		return;
+
+	record_top_focus(self);
+	g_savestate_count = gameos_scan_savestates(g_savestates, GAMEOS_MAX_SAVESTATES);
+	refresh_savestate_value();
+
+	if (g_savestate_count <= 0) {
+		show_ok_dialog(
+			L"No save states found.\n\n"
+			L"Press the PS button inside GameOS to save a state.");
+		return;
+	}
+
+	push_page(PAGE_SAVESTATES);
+}
+
+static const char *fw_label_from_u32(uint32_t fw)
+{
+	uint32_t mm = fw & 0xFFFF0000u;
+	if (mm == (GAMEOS_FW_360 & 0xFFFF0000u))
+		return "3.60";
+	if (mm == (GAMEOS_FW_365 & 0xFFFF0000u))
+		return "3.65";
+	return "Unknown";
+}
+
+static void on_savestate_item_clicked(int32_t type, Handler *self, Event *e, void *userdata)
+{
+	(void)type; (void)e;
+	if (input_is_locked())
+		return;
+
+	int idx = (int)(intptr_t)userdata;
+	if (idx < 0 || idx >= g_savestate_count)
+		return;
+
+	record_top_focus(self);
+
+	GameosLoaderStatus lst;
+	gameos_query_loader_status(&lst);
+	if (!lst.stub_linked) {
+		show_ok_dialog(
+			L"The GameOS kernel plugin is not active.\n\n"
+			L"Add ur0:tai/gameos_loader.skprx under *KERNEL in ur0:tai/config.txt and restart your system.");
+		return;
+	}
+	if (lst.loader_version < 0x00010300u) {
+		show_ok_dialog(
+			L"The active gameos_loader.skprx does not support Load Save State.\n\n"
+			L"Reinstall GameOS from [Manage GameOS] and restart your system.");
+		return;
+	}
+
+	const GameosSaveStateItem &it = g_savestates[idx];
+
+	GameosFwInfo fw;
+	gameos_detect_real_fw(&fw);
+	if (!fw.supported || (fw.raw_fw & 0xFFFF0000u) != (it.meta.fw_version & 0xFFFF0000u)) {
+		char msg[192];
+		sce_paf_snprintf(
+			msg, sizeof(msg),
+			"This save state was created on %s and cannot be loaded on %s.",
+			fw_label_from_u32(it.meta.fw_version),
+			fw.fw_tag[0] ? fw.fw_tag : "this firmware");
+		show_ok_dialog(utf8_to_ws(msg));
+		return;
+	}
+
+	g_selected_ss_idx = idx;
+
+	uint32_t mb10 = (uint32_t)(((uint64_t)it.meta.state_bytes * 10u) >> 20);
+	char info[256];
+	sce_paf_snprintf(
+		info, sizeof(info),
+		"Load %s (Slot %u)?\n\n"
+		"Saved: %04u-%02u-%02u %02u:%02u | %u.%u MB\n"
+		"Firmware: %s\n\n"
+		"The system will restart and resume this state.",
+		it.meta.title_name,
+		(unsigned)it.meta.slot,
+		(unsigned)it.meta.year, (unsigned)it.meta.month, (unsigned)it.meta.day,
+		(unsigned)it.meta.hour, (unsigned)it.meta.minute,
+		(unsigned)(mb10 / 10u), (unsigned)(mb10 % 10u),
+		fw_label_from_u32(it.meta.fw_version));
+
+	show_yesno_dialog(utf8_to_ws(info), ACT_LOAD_SELECTED_STATE);
 }
 
 static void on_start_memtest_clicked(int32_t type, Handler *self, Event *e, void *userdata)
@@ -884,6 +1003,9 @@ public:
 			} else if (it.val_kind == ROW_VAL_PROFILE) {
 				g_start_profile_val = val;
 				val->SetString(paf::wstring(gameos_profile_short_label(g_selected_profile)));
+			} else if (it.val_kind == ROW_VAL_SAVESTATES) {
+				g_start_savestate_val = val;
+				refresh_savestate_value();
 			} else {
 				val->SetString(L"");
 			}
@@ -1012,6 +1134,108 @@ private:
 	PageSlot *m_slot;
 };
 
+static intrusive_ptr<graph::Surface> load_icon_surface_sync(const char *icon_path)
+{
+	if (!icon_path || !icon_path[0])
+		return intrusive_ptr<graph::Surface>();
+
+	LocalFile *lf = new LocalFile();
+	if (!lf)
+		return intrusive_ptr<graph::Surface>();
+
+	LocalFile::OpenArg oarg;
+	oarg.filename = icon_path;
+	oarg.flag     = SCE_O_RDONLY;
+	oarg.mode     = 0;
+	if (lf->Open(&oarg) < 0) {
+		delete lf;
+		return intrusive_ptr<graph::Surface>();
+	}
+
+	paf::common::SharedPtr<File> base_file(lf);
+	graph::SurfacePool *pool = graph::SurfacePool::GetPool(0);
+	return graph::Surface::Load(pool, base_file, NULL);
+}
+
+class SaveStateListFactory : public listview::ItemFactory {
+public:
+	SaveStateListFactory(PageSlot *slot) : m_slot(slot) {}
+
+	virtual ListItem *Create(CreateParam &param)
+	{
+		if (param.cell_index == g_savestate_count) {
+			Plugin::TemplateOpenParam topen;
+			if (g_plugin->TemplateOpen(param.parent, IDParam("tmpl_row_spacer"), topen) < 0)
+				return NULL;
+			return (ListItem *)param.parent->GetChild(param.parent->GetChildrenNum() - 1);
+		}
+
+		if (param.cell_index < 0 || param.cell_index >= g_savestate_count)
+			return NULL;
+
+		Plugin::TemplateOpenParam topen;
+		if (g_plugin->TemplateOpen(param.parent, IDParam("tmpl_row_savestate"), topen) < 0)
+			return NULL;
+
+		ListItem *item = (ListItem *)param.parent->GetChild(param.parent->GetChildrenNum() - 1);
+		if (!item)
+			return NULL;
+
+		int idx = param.cell_index;
+		const GameosSaveStateItem &it = g_savestates[idx];
+
+		Button *btn = (Button *)item->FindChild(IDParam("row_btn"));
+		if (btn) {
+			btn->SetEventCallback(
+				ButtonBase::CB_BTN_DECIDE, on_savestate_item_clicked, (void *)(intptr_t)idx);
+			if (idx == 0 && m_slot && !m_slot->first_btn)
+				m_slot->first_btn = btn;
+		}
+
+		Text *title = (Text *)item->FindChild(IDParam("row_title"));
+		if (title)
+			title->SetString(utf8_to_ws(it.meta.title_name));
+
+		Text *val = (Text *)item->FindChild(IDParam("row_value"));
+		if (val) {
+			uint32_t mb10 = (uint32_t)(((uint64_t)it.meta.state_bytes * 10u) >> 20);
+			char sub[64];
+			sce_paf_snprintf(sub, sizeof(sub), "Slot %u | %u.%u MB",
+			                 (unsigned)it.meta.slot,
+			                 (unsigned)(mb10 / 10u), (unsigned)(mb10 % 10u));
+			val->SetString(utf8_to_ws(sub));
+		}
+
+		Plane *icon = (Plane *)item->FindChild(IDParam("row_icon"));
+		if (icon) {
+			if (!g_ss_surfaces)
+				g_ss_surfaces = new intrusive_ptr<graph::Surface>[GAMEOS_MAX_SAVESTATES];
+			if (g_ss_surfaces && !g_ss_surfaces[idx].get() && it.icon_path[0])
+				g_ss_surfaces[idx] = load_icon_surface_sync(it.icon_path);
+			if (g_ss_surfaces && g_ss_surfaces[idx].get()) {
+				icon->SetTexture(g_ss_surfaces[idx]);
+				icon->SetColor(math::v4(1.0f, 1.0f, 1.0f, 1.0f));
+			} else {
+				icon->SetColor(math::v4(1.0f, 1.0f, 1.0f, 0.0f));
+			}
+		}
+
+		return item;
+	}
+
+	virtual void Start(StartParam &) {}
+	virtual void Stop(StopParam &) {}
+
+	virtual void Dispose(DisposeParam &param)
+	{
+		if (param.list_item)
+			param.list_item->DestroyWidget();
+	}
+
+private:
+	PageSlot *m_slot;
+};
+
 static const StaticMenuItem kRootItems[] = {
 	{ L"Manage GameOS", "tex_icon_manage", 1, ROW_VAL_MANAGE,  on_root_manage_clicked },
 	{ L"Start GameOS",  "tex_icon_start",  1, ROW_VAL_NONE,    on_root_start_clicked  },
@@ -1023,9 +1247,10 @@ static const StaticMenuItem kManageItems[] = {
 };
 
 static const StaticMenuItem kStartItems[] = {
-	{ L"Profile",       NULL, 1, ROW_VAL_PROFILE, on_start_profile_clicked    },
-	{ L"Memory Test",   NULL, 0, ROW_VAL_NONE,    on_start_memtest_clicked    },
-	{ L"Select App...", NULL, 1, ROW_VAL_NONE,    on_start_select_app_clicked },
+	{ L"Profile",         NULL, 1, ROW_VAL_PROFILE,    on_start_profile_clicked    },
+	{ L"Load Save State", NULL, 1, ROW_VAL_SAVESTATES, on_start_savestates_clicked },
+	{ L"Memory Test",     NULL, 0, ROW_VAL_NONE,       on_start_memtest_clicked    },
+	{ L"Select App...",   NULL, 1, ROW_VAL_NONE,       on_start_select_app_clicked },
 };
 
 /* native PAF PopupListView STYLE1 (Settings right-side selection sheet) */
@@ -1233,27 +1458,43 @@ static void refresh_profile_value(void)
 		g_start_profile_val->SetString(paf::wstring(gameos_profile_short_label(g_selected_profile)));
 }
 
+static void refresh_savestate_value(void)
+{
+	if (!g_start_savestate_val)
+		return;
+
+	if (g_savestate_count <= 0) {
+		g_start_savestate_val->SetString(L"None");
+	} else {
+		char buf[32];
+		sce_paf_snprintf(buf, sizeof(buf), "%d Saved", g_savestate_count);
+		g_start_savestate_val->SetString(utf8_to_ws(buf));
+	}
+}
+
 /* page stack with native PAF transitions */
 
 static const char *page_id_for_kind(PageKind kind)
 {
 	switch (kind) {
-	case PAGE_ROOT:   return "page_root";
-	case PAGE_MANAGE: return "page_manage";
-	case PAGE_START:  return "page_start";
-	case PAGE_APPS:   return "page_apps";
-	default:          return "page_root";
+	case PAGE_ROOT:       return "page_root";
+	case PAGE_MANAGE:     return "page_manage";
+	case PAGE_START:      return "page_start";
+	case PAGE_APPS:       return "page_apps";
+	case PAGE_SAVESTATES: return "page_savestates";
+	default:              return "page_root";
 	}
 }
 
 static const wchar_t *page_title_for_kind(PageKind kind)
 {
 	switch (kind) {
-	case PAGE_ROOT:   return L"GameOS";
-	case PAGE_MANAGE: return L"Manage GameOS";
-	case PAGE_START:  return L"Start GameOS";
-	case PAGE_APPS:   return L"Select App";
-	default:          return L"GameOS";
+	case PAGE_ROOT:       return L"GameOS";
+	case PAGE_MANAGE:     return L"Manage GameOS";
+	case PAGE_START:      return L"Start GameOS";
+	case PAGE_APPS:       return L"Select App";
+	case PAGE_SAVESTATES: return L"Load Save State";
+	default:              return L"GameOS";
 	}
 }
 
@@ -1295,6 +1536,16 @@ static void setup_page_list(PageSlot &slot)
 		}
 		return;
 	}
+
+	if (slot.kind == PAGE_SAVESTATES) {
+		lv->SetItemFactory(new SaveStateListFactory(&slot));
+		if (g_savestate_count > 0)
+			lv->InsertCell(0, 0, g_savestate_count + 1);
+		return;
+	}
+
+	if (slot.kind == PAGE_START)
+		g_savestate_count = gameos_scan_savestates(g_savestates, GAMEOS_MAX_SAVESTATES);
 
 	const StaticMenuItem *items = kRootItems;
 	int count = (int)(sizeof(kRootItems) / sizeof(kRootItems[0]));
@@ -1375,10 +1626,17 @@ static void pop_page(void)
 	PageSlot top = g_stack[g_stack_depth - 1];
 	g_stack_depth--;
 
-	if (top.kind == PAGE_APPS)
+	if (top.kind == PAGE_APPS) {
 		reset_app_view_bindings();
-	else if (top.kind == PAGE_START)
-		g_start_profile_val = NULL;
+	} else if (top.kind == PAGE_START) {
+		g_start_profile_val   = NULL;
+		g_start_savestate_val = NULL;
+	} else if (top.kind == PAGE_SAVESTATES) {
+		if (g_ss_surfaces) {
+			for (int i = 0; i < GAMEOS_MAX_SAVESTATES; i++)
+				g_ss_surfaces[i] = intrusive_ptr<graph::Surface>();
+		}
+	}
 
 	if (top.scene)
 		top.scene->SetActivate(false);
@@ -1396,10 +1654,13 @@ static void pop_page(void)
 
 	arm_transition_guard();
 
-	if (parent.kind == PAGE_ROOT)
+	if (parent.kind == PAGE_ROOT) {
 		refresh_root_status();
-	else if (parent.kind == PAGE_START)
+	} else if (parent.kind == PAGE_START) {
 		refresh_profile_value();
+		g_savestate_count = gameos_scan_savestates(g_savestates, GAMEOS_MAX_SAVESTATES);
+		refresh_savestate_value();
+	}
 
 	Widget *focus_w = parent.last_focused_btn ? parent.last_focused_btn : parent.first_btn;
 	if (focus_w)
@@ -1426,6 +1687,10 @@ static void handle_deferred_action(void)
 	case ACT_LAUNCH_SELECTED_APP:
 		if (g_selected_app_idx >= 0 && g_selected_app_idx < g_app_count)
 			request_boot_self(g_apps[g_selected_app_idx].eboot_path);
+		break;
+	case ACT_LOAD_SELECTED_STATE:
+		if (g_selected_ss_idx >= 0 && g_selected_ss_idx < g_savestate_count)
+			start_manage_worker(WORK_LOAD_STATE);
 		break;
 	default:
 		break;
@@ -1479,6 +1744,18 @@ static void handle_worker_completion(void)
 			show_ok_dialog(L"GameOS has been deleted.");
 		} else {
 			const char *err = g_delete_err[0] ? g_delete_err : "Failed to delete GameOS.";
+			show_ok_dialog(utf8_to_ws(err));
+		}
+		return;
+	}
+
+	if (done_kind == WORK_LOAD_STATE) {
+		if (g_worker_ret == 0 && g_selected_ss_idx >= 0 && g_selected_ss_idx < g_savestate_count) {
+			g_app_worker_stop = 1;
+			g_load_requested  = 1;
+			g_fw->RequestShutdown();
+		} else {
+			const char *err = g_load_err[0] ? g_load_err : "Failed to prepare save state.";
 			show_ok_dialog(utf8_to_ws(err));
 		}
 	}
@@ -1660,7 +1937,9 @@ int gameos_launcher_main(void)
 
 	g_app_worker_stop = 1;
 
-	if (g_boot_requested)
+	if (g_load_requested && g_selected_ss_idx >= 0 && g_selected_ss_idx < g_savestate_count)
+		gameos_execute_load_state(&g_savestates[g_selected_ss_idx]);
+	else if (g_boot_requested)
 		gameos_execute_boot(g_selected_profile);
 
 	return UI_OK;

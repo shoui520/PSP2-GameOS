@@ -1,4 +1,9 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+// SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * Minimal kernel service stubs for shell-less GameOS operation
+ *
+ * Copyright (C) 2026 shoui520
+ */
 
 #include <stddef.h>
 #include <stdint.h>

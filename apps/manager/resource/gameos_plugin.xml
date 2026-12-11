@@ -133,6 +133,34 @@
         <corner_button style="_common_style_corner_bottom_left" id="corner_back" />
       </plane>
     </page>
+    <!-- Subpage: Load Save State -->
+    <page id="page_savestates">
+      <plane style="_common_style_plane_transparent" id="page_container">
+        <layout_hint align="0, 0" size="960, 544" pos="0, 0" />
+        <plane style="_common_style_plane_transparent" id="header_plane">
+          <layout_hint align="0, 2" size="960, 64" pos="0, 240" />
+          <box style="style_box_clear" id="header_box">
+            <layout_box space="0" align="0, 0" pos="0, 0" adjust="2, 2" layout_type="2" size="0, 0" />
+            <text style="style_header_title" id="header_title">
+              <layout_hint size="760, 0" align="0, 4" adjust="0, 2" pos="0, 0" />
+            </text>
+          </box>
+          <plane style="style_header_line" id="header_line">
+            <layout_hint size="960, 2" pos="0, 0" anchor="0, 1" />
+          </plane>
+        </plane>
+        <plane style="_common_style_plane_transparent" id="list_container">
+          <layout_hint align="0, 1, 0" size="960, 448, 0" pos="0, -272, 0" />
+          <list_view style="style_list_view" id="list_view">
+            <layout_hint align="0, 2, 0" size="960, 448, 0" pos="0, 0, 0" anchor="0, 2, 0" />
+          </list_view>
+        </plane>
+        <plane style="style_bottom_bar" id="bottom_bar">
+          <layout_hint size="960, 64" align="0, 1" adjust="0, 0" pos="0, -272" />
+        </plane>
+        <corner_button style="_common_style_corner_bottom_left" id="corner_back" />
+      </plane>
+    </page>
   </pagetable>
 
   <templatetable>
@@ -191,6 +219,26 @@
           </plane>
           <text style="style_row_title" id="row_title">
             <layout_hint size="640, 0" align="1, 4" adjust="0, 2" pos="-276, 0" />
+          </text>
+        </button>
+      </list_item>
+    </template>
+
+    <!-- Save state list row (60x60 icon + title + right slot/size info) -->
+    <template fast_open="1" id="tmpl_row_savestate">
+      <list_item style="_common_style_list_item_transparent" id="item_root">
+        <layout_hint adjust="0, 0, 0" size="840, 80, 0" />
+        <button sound="_common_sound_button_enter" style="style_row_btn" id="row_btn">
+          <layout_hint size="840, 80" adjust="0, 0" pos="0, 0" />
+          <focus_hint focus_shape="3" focus_size="960, 80" />
+          <plane style="style_row_icon" id="row_icon">
+            <layout_hint size="60, 60" align="0, 0" pos="-332, 0" />
+          </plane>
+          <text style="style_row_title" id="row_title">
+            <layout_hint size="420, 0" align="1, 4" adjust="0, 2" pos="-276, 0" />
+          </text>
+          <text style="style_row_value" id="row_value">
+            <layout_hint size="240, 0" align="2, 4" adjust="0, 2" pos="366, 0" />
           </text>
         </button>
       </list_item>

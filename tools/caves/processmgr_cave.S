@@ -3,6 +3,8 @@
  * processmgr_cave.S - Thumb-2 cave for 3.60/3.65-CEX os0:kd/processmgr.elf
  * (appended in seg0 slack).
  *
+ * Copyright (C) 2026 shoui520
+ *
  * Symbol supplied by patcher via --defsym:
  *   GAME_CDIALOG_PART_OFF : offset from g_shellPart to g_gameCDialogPart
  *                           (0x20 on 3.60-CEX, 0x24 on 3.65-CEX).
