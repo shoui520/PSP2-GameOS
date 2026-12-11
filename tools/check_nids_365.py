@@ -13,7 +13,24 @@ import struct
 import sys
 
 FW_DIR = os.environ.get("FW_DIR", "")
-FW_KD_DIR = os.path.join(FW_DIR, "elf", "os0", "kd") if FW_DIR else ""
+FW_VER = os.environ.get("FW_VER", "3.65")
+
+
+def find_fw_kd_sources(fw_dir):
+    """Support both agent/fw (elf/os0/kd/**/*.elf) and sceutils (fs_dec/os0/kd/*.elf + bootimage/*.skprx)."""
+    sources = []
+    elf_kd = os.path.join(fw_dir, "elf", "os0", "kd")
+    if os.path.isdir(elf_kd):
+        sources.extend(sorted(glob.glob(os.path.join(elf_kd, "**/*.elf"), recursive=True)))
+    else:
+        fs_dec_kd = os.path.join(fw_dir, "fs_dec", "os0", "kd")
+        if os.path.isdir(fs_dec_kd):
+            sources.extend(sorted(glob.glob(os.path.join(fs_dec_kd, "*.elf"))))
+        bootimg = os.path.join(fw_dir, "bootimage")
+        if os.path.isdir(bootimg):
+            sources.extend(sorted(glob.glob(os.path.join(bootimg, "*.skprx"))))
+            sources.extend(sorted(glob.glob(os.path.join(bootimg, "*.elf"))))
+    return [p for p in sources if not os.path.basename(p).startswith("bootimage")]
 
 
 def parse_elf(path):
@@ -100,17 +117,17 @@ def parse_elf(path):
     return mi_name, exports, imports
 
 
-def load_fw_db(extra_elfs=()):
+def load_fw_db(fw_dir, extra_elfs=()):
     func_db = {}  # (libnid, funcnid) -> (elf_basename, libname)
     var_db = {}
     lib_names = {}
-    sources = sorted(glob.glob(os.path.join(FW_KD_DIR, "**/*.elf"), recursive=True))
+    sources = find_fw_kd_sources(fw_dir)
     for p in sources + list(extra_elfs):
         try:
             _, exps, _ = parse_elf(p)
         except Exception:
             continue
-        rel = os.path.relpath(p, FW_KD_DIR) if p.startswith(FW_KD_DIR) else os.path.basename(p)
+        rel = os.path.relpath(p, fw_dir) if p.startswith(fw_dir) else os.path.basename(p)
         for libnid, libname, fnids, vnids in exps:
             lib_names[libnid] = (rel, libname)
             for nid in fnids:
@@ -121,8 +138,8 @@ def load_fw_db(extra_elfs=()):
 
 
 def main():
-    if not FW_KD_DIR or not os.path.isdir(FW_KD_DIR):
-        sys.exit("FW_DIR is not set or missing elf/os0/kd/ (set FW_DIR to an extracted 3.65-CEX dump)")
+    if not FW_DIR or not os.path.isdir(FW_DIR):
+        sys.exit("FW_DIR is not set or does not exist (set FW_DIR to an extracted CEX dump)")
 
     if len(sys.argv) < 2:
         print("Usage: check_nids_365.py [--allow-taihen] [--extra-elf <file.velf>] <file.velf> ...")
@@ -143,8 +160,10 @@ def main():
             paths.append(a)
         i += 1
 
-    func_db, var_db, lib_names = load_fw_db(extra_elfs)
-    print(f"Loaded {len(func_db)} exported functions and {len(var_db)} vars from 3.65-CEX os0:kd ELFs.")
+    func_db, var_db, lib_names = load_fw_db(FW_DIR, extra_elfs)
+    if not func_db:
+        sys.exit(f"No kernel ELFs found in {FW_DIR}")
+    print(f"Loaded {len(func_db)} exported functions and {len(var_db)} vars from {FW_VER}-CEX os0:kd ELFs.")
 
     errors = 0
     for path in paths:
@@ -157,22 +176,22 @@ def main():
             for nid in fnids:
                 hit = func_db.get((libnid, nid))
                 if hit is None:
-                    print(f"  [MISSING FUNC] {libname} ({libnid:#010x}) NID {nid:#010x} NOT IN 3.65-CEX!")
+                    print(f"  [MISSING FUNC] {libname} ({libnid:#010x}) NID {nid:#010x} NOT IN {FW_VER}-CEX!")
                     errors += 1
                 else:
                     print(f"  [OK] {libname:28s} ({libnid:#010x}) : {nid:#010x} -> {hit[0]}")
             for nid in vnids:
                 hit = var_db.get((libnid, nid))
                 if hit is None:
-                    print(f"  [MISSING VAR ] {libname} ({libnid:#010x}) NID {nid:#010x} NOT IN 3.65-CEX!")
+                    print(f"  [MISSING VAR ] {libname} ({libnid:#010x}) NID {nid:#010x} NOT IN {FW_VER}-CEX!")
                     errors += 1
                 else:
                     print(f"  [OK] {libname:28s} ({libnid:#010x}) : VAR {nid:#010x} -> {hit[0]}")
 
     if errors:
-        print(f"\nFAILED: {errors} missing 3.65-CEX NID(s)!")
+        print(f"\nFAILED: {errors} missing {FW_VER}-CEX NID(s)!")
         sys.exit(1)
-    print("\nALL IMPORTED NIDS VERIFIED PRESENT IN 3.65-CEX!")
+    print(f"\nALL IMPORTED NIDS VERIFIED PRESENT IN {FW_VER}-CEX!")
 
 
 if __name__ == "__main__":

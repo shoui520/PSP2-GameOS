@@ -1,6 +1,6 @@
 # GameOS SDK
 
-Static C/ASM VitaSDK library (`libgameos_sdk.a`, header `gameos_sdk.h`) enabling PSP2 user applications to detect the GameOS runtime, inspect installed profiles, present stock-OS `SceCommonDialog` boot prompts, and warm-boot directly into GameOS from stock `3.650.011-CEX` Enso.
+Static C/ASM VitaSDK library (`libgameos_sdk.a`, header `gameos_sdk.h`) enabling PSP2 user applications to detect the GameOS runtime, inspect installed profiles, present stock-OS `SceCommonDialog` boot prompts, and warm-boot directly into GameOS from stock `3.60-CEX` or `3.650.011-CEX` Enso.
 
 ## Weak Syscall ABI
 
@@ -12,6 +12,7 @@ Static C/ASM VitaSDK library (`libgameos_sdk.a`, header `gameos_sdk.h`) enabling
 | `GameosLoader` | `0x914F6F80` | `gameosLoaderGetStatus` | `0xE9F99A09` | Stock Enso (`ur0:tai/gameos_loader.skprx`) |
 | `GameosLoader` | `0x914F6F80` | `gameosLoaderCheckProfile` | `0x0001214A` | Stock Enso (`ur0:tai/gameos_loader.skprx` >= v1.1) |
 | `GameosLoader` | `0x914F6F80` | `gameosLoaderWriteBootCfg` | `0xD379386F` | Stock Enso (`ur0:tai/gameos_loader.skprx` >= v1.1) |
+| `GameosLoader` | `0x914F6F80` | `gameosLoaderGetRealFwVersion` | `0x0C0EE181` | Stock Enso (`ur0:tai/gameos_loader.skprx` >= v1.2) |
 | `GameosRuntime` | `0x474D5254` | `gameosRuntimeGetVersion` | `0x474D5201` | GameOS (`ur0:gameos/gameos_stubs.skprx`) |
 
 `gameosLoaderCheckProfile` and `gameosLoaderWriteBootCfg` execute `ur0:gameos/` checks and `boot.cfg` writes under kernel thread access level (`0x80`, `KERNEL_PID`), so both `SAFE` and `UNSAFE` homebrew executables can verify payloads and warm-boot into GameOS without extended user filesystem privileges.

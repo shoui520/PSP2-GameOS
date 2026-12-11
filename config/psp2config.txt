@@ -1,5 +1,5 @@
 #
-# PS Vita GameOS boot configuration (3.65-CEX)
+# PS Vita GameOS boot configuration (3.60 / 3.65-CEX)
 #
 
 load    ur0:gameos/gameos_stubs.skprx

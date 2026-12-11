@@ -5,16 +5,38 @@
 
 #include "../../include/gameos_shared.h"
 
+#define ASM_STR_INNER(x)		#x
+#define ASM_STR(x)				ASM_STR_INNER(x)
+
+#ifdef GAMEOS_BUILD_FW_360
+/* 3.60-CEX nsbl.bin addresses */
+#define NSBL_MMC_READ_SECTOR	0x5101C5C8u
+#define NSBL_OPEN_VOL_ADDR		0x510B051Cu
+#define NSBL_OPEN_VOL_LO		0x051c
+#define NSBL_OPEN_VOL_HI		0x510b
+#define NSBL_IO_OPEN_R4_LO		0x637c
+#define NSBL_IO_OPEN_CONT		0x510017da
+#define NSBL_IO_LSEEK_CONT		0x510018ae
+#define NSBL_IO_READ_CONT		0x510018e6
+#define NSBL_IO_CLOSE_CONT		0x51001906
+#define NSBL_AUTH_HDR_CONT		0x51016d6e
+#define NSBL_SETUP_SEG_CONT		0x51016e5c
+#define NSBL_AUTH_SEG_CONT		0x51016e9a
+#else
 /* 3.65-CEX nsbl.bin addresses */
 #define NSBL_MMC_READ_SECTOR	0x5101C7D0u
 #define NSBL_OPEN_VOL_ADDR		0x510B051Cu
-#define NSBL_IO_OPEN_CONT		0x510017DAu
-#define NSBL_IO_LSEEK_CONT		0x510018AEu
-#define NSBL_IO_READ_CONT		0x510018E6u
-#define NSBL_IO_CLOSE_CONT		0x51001906u
-#define NSBL_AUTH_HDR_CONT		0x51016EAAu
-#define NSBL_SETUP_SEG_CONT		0x51016F98u
-#define NSBL_AUTH_SEG_CONT		0x51016FD6u
+#define NSBL_OPEN_VOL_LO		0x051c
+#define NSBL_OPEN_VOL_HI		0x510b
+#define NSBL_IO_OPEN_R4_LO		0x64f4
+#define NSBL_IO_OPEN_CONT		0x510017da
+#define NSBL_IO_LSEEK_CONT		0x510018ae
+#define NSBL_IO_READ_CONT		0x510018e6
+#define NSBL_IO_CLOSE_CONT		0x51001906
+#define NSBL_AUTH_HDR_CONT		0x51016eaa
+#define NSBL_SETUP_SEG_CONT		0x51016f98
+#define NSBL_AUTH_SEG_CONT		0x51016fd6
+#endif
 
 #define MMC_SECTOR_SIZE			0x200u
 #define OVERLAY_VOL_MAGIC		4u
@@ -223,16 +245,16 @@ void __attribute__((naked)) hook_io_open(void)
 		"1:\n"
 		"pop    {r0-r3, r4, lr}\n"
 		"push   {r4, r5, lr}\n"
-		"movw   r4, #0x64f4\n"
-		"b.w    0x510017da\n"
+		"movw   r4, #" ASM_STR(NSBL_IO_OPEN_R4_LO) "\n"
+		"b.w    " ASM_STR(NSBL_IO_OPEN_CONT) "\n"
 	);
 }
 
 void __attribute__((naked)) hook_io_lseek(void)
 {
 	__asm__ volatile(
-		"movw   r12, #0x051c\n"
-		"movt   r12, #0x510b\n"
+		"movw   r12, #" ASM_STR(NSBL_OPEN_VOL_LO) "\n"
+		"movt   r12, #" ASM_STR(NSBL_OPEN_VOL_HI) "\n"
 		"ldr    r12, [r12]\n"
 		"cmp    r12, #4\n"
 		"bne    1f\n"
@@ -243,16 +265,16 @@ void __attribute__((naked)) hook_io_lseek(void)
 		"pop    {r4, pc}\n"
 		"1:\n"
 		"push   {r3, lr}\n"
-		"movw   r3, #0x051c\n"
-		"b.w    0x510018ae\n"
+		"movw   r3, #" ASM_STR(NSBL_OPEN_VOL_LO) "\n"
+		"b.w    " ASM_STR(NSBL_IO_LSEEK_CONT) "\n"
 	);
 }
 
 void __attribute__((naked)) hook_io_read(void)
 {
 	__asm__ volatile(
-		"movw   r12, #0x051c\n"
-		"movt   r12, #0x510b\n"
+		"movw   r12, #" ASM_STR(NSBL_OPEN_VOL_LO) "\n"
+		"movt   r12, #" ASM_STR(NSBL_OPEN_VOL_HI) "\n"
 		"ldr    r12, [r12]\n"
 		"cmp    r12, #4\n"
 		"bne    1f\n"
@@ -263,24 +285,24 @@ void __attribute__((naked)) hook_io_read(void)
 		"pop    {r3, pc}\n"
 		"1:\n"
 		"push   {r3, lr}\n"
-		"movw   r3, #0x051c\n"
-		"b.w    0x510018e6\n"
+		"movw   r3, #" ASM_STR(NSBL_OPEN_VOL_LO) "\n"
+		"b.w    " ASM_STR(NSBL_IO_READ_CONT) "\n"
 	);
 }
 
 void __attribute__((naked)) hook_io_close(void)
 {
 	__asm__ volatile(
-		"movw   r12, #0x051c\n"
-		"movt   r12, #0x510b\n"
+		"movw   r12, #" ASM_STR(NSBL_OPEN_VOL_LO) "\n"
+		"movt   r12, #" ASM_STR(NSBL_OPEN_VOL_HI) "\n"
 		"ldr    r12, [r12]\n"
 		"cmp    r12, #4\n"
 		"bne    1f\n"
 		"b      overlay_close\n"
 		"1:\n"
 		"push   {r4, lr}\n"
-		"movw   r4, #0x051c\n"
-		"b.w    0x51001906\n"
+		"movw   r4, #" ASM_STR(NSBL_OPEN_VOL_LO) "\n"
+		"b.w    " ASM_STR(NSBL_IO_CLOSE_CONT) "\n"
 	);
 }
 
@@ -357,7 +379,7 @@ void __attribute__((naked)) hook_auth_header(void)
 		"pop    {r0-r3, r4, lr}\n"
 		"cmp    r0, #1\n"
 		"stmdb  sp!, {r4, r5, r6, r7, r8, lr}\n"
-		"b.w    0x51016eaa\n"
+		"b.w    " ASM_STR(NSBL_AUTH_HDR_CONT) "\n"
 	);
 }
 
@@ -373,7 +395,7 @@ void __attribute__((naked)) hook_setup_segment(void)
 		"1:\n"
 		"cmp    r0, #1\n"
 		"push   {r3, r4, r5, lr}\n"
-		"b.w    0x51016f98\n"
+		"b.w    " ASM_STR(NSBL_SETUP_SEG_CONT) "\n"
 	);
 }
 
@@ -388,7 +410,7 @@ void __attribute__((naked)) hook_auth_segment(void)
 		"1:\n"
 		"cmp    r0, #1\n"
 		"stmdb  sp!, {r4, r5, r6, r7, r8, lr}\n"
-		"b.w    0x51016fd6\n"
+		"b.w    " ASM_STR(NSBL_AUTH_SEG_CONT) "\n"
 	);
 }
 

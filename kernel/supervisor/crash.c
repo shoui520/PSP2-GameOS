@@ -776,7 +776,7 @@ static void render_crash_scanline(
 	if (y >= foot_top + FOOTER_LINE2_OFF && y < foot_top + FOOTER_LINE2_OFF + FONT_H) {
 		draw_str_to_scanline(
 			row, width, BODY_X, y - (foot_top + FOOTER_LINE2_OFF), COL_GREEN,
-			"Press [X], [START], or [POWER] to reboot to stock 3.65 Enso");
+			"Press [X], [START], or [POWER] to reboot to stock Enso");
 		return;
 	}
 

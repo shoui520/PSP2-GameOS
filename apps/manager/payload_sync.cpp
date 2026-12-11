@@ -9,6 +9,7 @@ extern "C" {
 #include <psp2/io/dirent.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
+#include <psp2/kernel/modulemgr.h>
 #include <paf/compress/decompress.h>
 #include <paf/std/stdio.h>
 #include <paf/std/stdlib.h>
@@ -23,6 +24,32 @@ extern "C" {
 /* ARM MOVW r12, #imm instruction pattern for resolved kernel import stubs */
 #define ARM_MOVW_R12_MASK		0xFFF0F000u
 #define ARM_MOVW_R12_OPCODE		0xE300C000u
+
+/* unspoofable SceLibKernel SceModuleInfo fingerprints & layout */
+#define FW_MAJOR_MINOR_MASK		0xFFFF0000u
+#define FW_360_MM				0x03600000u
+#define FW_365_MM				0x03650000u
+#define FW_368_MM				0x03680000u
+#define FW_374_MM				0x03740000u
+#define LIBKERNEL_FP_360_CEX	0xF9C9C52Fu
+#define LIBKERNEL_FP_365_CEX	0x016A1B6Fu
+#define LIBKERNEL_FP_368_CEX	0x89253458u
+#define LIBKERNEL_FP_374_CEX	0xC1D3CF03u
+#define MODINFO_SIZE_MIN		0x5Cu
+#define MODINFO_VER_101			0x0101u
+#define MODINFO_OFF_NAME		0x04u
+#define MODINFO_OFF_LIBENT_TOP	0x24u
+#define MODINFO_OFF_LIBENT_BTM	0x28u
+#define MODINFO_OFF_LIBSTUB_TOP	0x2Cu
+#define MODINFO_OFF_LIBSTUB_BTM	0x30u
+#define MODINFO_OFF_FINGERPRINT	0x34u
+#define SELF_OFF_APPINFO		0x38u
+#define SELF_APPINFO_OFF_VER	0x10u
+#define SELF_APPINFO_VER_SHIFT	16u
+#define SELF_HDR_PROBE_SZ		256u
+#define FW_VERSION_MIN			0x01000000u
+#define FW_VERSION_MAX			0x09990000u
+#define MODULE_LIST_MAX			64u
 
 /* SELF header offsets and bounds for taihen.skprx patching */
 enum {
@@ -61,7 +88,8 @@ enum {
 	TAIHEN_ERR_WRITE      = -12,
 };
 
-static const char *const s_payload_files[] = {
+/* firmware-specific payload files installed from app0:data/fw360/ or fw365/ */
+static const char *const s_fw_payload_files[] = {
 	"nsbl.bin",
 	"nsbl_net.bin",
 	"boot_bundle.bin",
@@ -71,8 +99,6 @@ static const char *const s_payload_files[] = {
 	"appmgr.skprx",
 	"gameos.skprx",
 	"gameos_stubs.skprx",
-	"psp2config.txt",
-	"psp2cfg_n.txt",
 	"kd/clockgen.skprx",
 	"kd/idstorage.skprx",
 	"kd/ctrl.skprx",
@@ -97,12 +123,18 @@ static const char *const s_payload_files[] = {
 	"kd/fios2.skprx",
 	"kd/pfsmgr.skprx",
 	"kd/net_ps.skprx",
-	"kd/net_ps_stub.skprx",
 	"kd/sysmodule.skprx",
 	"kd/sysmodule_net.skprx",
 	"kd/vshbridge.skprx",
 	"us/libnetctl.suprx",
 	"us/libshellsvc.suprx",
+};
+
+/* firmware-independent payload files installed from app0:data/ */
+static const char *const s_shared_payload_files[] = {
+	"psp2config.txt",
+	"psp2cfg_n.txt",
+	"kd/net_ps_stub.skprx",
 };
 
 struct ProfileSpec {
@@ -175,7 +207,14 @@ const wchar_t *gameos_profile_full_label(GameosProfile profile)
 	return s_profile_specs[profile].full_label;
 }
 
-#define NUM_PAYLOADS	((int)(sizeof(s_payload_files) / sizeof(s_payload_files[0])))
+#define NUM_FW_PAYLOADS		((int)(sizeof(s_fw_payload_files) / sizeof(s_fw_payload_files[0])))
+#define NUM_SHARED_PAYLOADS	((int)(sizeof(s_shared_payload_files) / sizeof(s_shared_payload_files[0])))
+#define NUM_PAYLOADS		(NUM_FW_PAYLOADS + NUM_SHARED_PAYLOADS)
+
+static uint16_t rd16(const uint8_t *p)
+{
+	return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
 
 static uint32_t rd32(const uint8_t *p)
 {
@@ -194,10 +233,163 @@ static void wr64(uint8_t *p, uint64_t v)
 		p[i] = (uint8_t)((v >> (i * 8)) & 0xFFu);
 }
 
+static int is_stub_fn_linked(const void *fn)
+{
+	const uint32_t *insns = (const uint32_t *)((uintptr_t)fn & ~1u);
+	return (insns[0] & ARM_MOVW_R12_MASK) == ARM_MOVW_R12_OPCODE;
+}
+
 static int is_loader_stub_linked(void)
 {
-	const uint32_t *insns = (const uint32_t *)((uintptr_t)gameosLoaderGetStatus & ~1u);
-	return (insns[0] & ARM_MOVW_R12_MASK) == ARM_MOVW_R12_OPCODE;
+	return is_stub_fn_linked((const void *)gameosLoaderGetStatus);
+}
+
+/* Layer 2: read SceLibKernel's in-memory SceModuleInfo.fingerprint (unspoofable) */
+static uint32_t detect_fw_from_libkernel_fp(void)
+{
+	SceUID uids[MODULE_LIST_MAX];
+	SceSize count = MODULE_LIST_MAX;
+
+	if (sceKernelGetModuleList(0xFF, uids, &count) < 0)
+		return GAMEOS_FW_UNKNOWN;
+
+	static const char target_name[] = "SceLibKernel";
+
+	for (SceSize i = 0; i < count; i++) {
+		SceKernelModuleInfo info;
+		sce_paf_memset(&info, 0, sizeof(info));
+		info.size = sizeof(info);
+
+		if (sceKernelGetModuleInfo(uids[i], &info) < 0)
+			continue;
+		if (sce_paf_strcmp(info.module_name, target_name) != 0)
+			continue;
+
+		const uint8_t *seg0 = (const uint8_t *)info.segments[0].vaddr;
+		uint32_t memsz      = info.segments[0].memsz;
+		if (!seg0 || memsz < MODINFO_SIZE_MIN)
+			return GAMEOS_FW_UNKNOWN;
+
+		for (uint32_t off = 0; off + MODINFO_SIZE_MIN <= memsz; off += 4u) {
+			if (rd16(seg0 + off) != 0u || rd16(seg0 + off + 2u) != MODINFO_VER_101)
+				continue;
+			if (sce_paf_memcmp(seg0 + off + MODINFO_OFF_NAME, target_name, sizeof(target_name)) != 0)
+				continue;
+
+			uint32_t ent_top  = rd32(seg0 + off + MODINFO_OFF_LIBENT_TOP);
+			uint32_t ent_btm  = rd32(seg0 + off + MODINFO_OFF_LIBENT_BTM);
+			uint32_t stub_top = rd32(seg0 + off + MODINFO_OFF_LIBSTUB_TOP);
+			uint32_t stub_btm = rd32(seg0 + off + MODINFO_OFF_LIBSTUB_BTM);
+			if (!(ent_top < ent_btm && ent_btm <= memsz &&
+			      stub_top <= stub_btm && stub_btm <= memsz))
+				continue;
+
+			uint32_t fp = rd32(seg0 + off + MODINFO_OFF_FINGERPRINT);
+			if (fp == LIBKERNEL_FP_360_CEX)
+				return GAMEOS_FW_360;
+			if (fp == LIBKERNEL_FP_365_CEX)
+				return GAMEOS_FW_365;
+			if (fp == LIBKERNEL_FP_368_CEX)
+				return FW_368_MM;
+			if (fp == LIBKERNEL_FP_374_CEX)
+				return FW_374_MM;
+			return GAMEOS_FW_UNKNOWN;
+		}
+		break;
+	}
+
+	return GAMEOS_FW_UNKNOWN;
+}
+
+/* Layer 3: read plaintext SceAppInfo.version from a signed OS SELF on flash */
+static uint32_t detect_fw_from_flash_self(void)
+{
+	static const char *const probes[] = {
+		"vs0:sys/external/libshellsvc.suprx",
+		"os0:us/libkernel.suprx",
+		"os0:kd/sysmem.skprx",
+	};
+
+	uint8_t hdr[SELF_HDR_PROBE_SZ];
+
+	for (size_t i = 0; i < sizeof(probes) / sizeof(probes[0]); i++) {
+		SceUID fd = sceIoOpen(probes[i], SCE_O_RDONLY, 0);
+		if (fd < 0)
+			continue;
+
+		int n = sceIoRead(fd, hdr, sizeof(hdr));
+		sceIoClose(fd);
+		if (n < 0x60 || sce_paf_memcmp(hdr, "SCE\0", 4) != 0)
+			continue;
+
+		uint64_t appinfo_off = rd64(hdr + SELF_OFF_APPINFO);
+		if (appinfo_off + 0x18u > (uint64_t)n)
+			continue;
+
+		uint64_t app_ver = rd64(hdr + (uint32_t)appinfo_off + SELF_APPINFO_OFF_VER);
+		uint32_t fw_mm   = (uint32_t)(app_ver >> SELF_APPINFO_VER_SHIFT) & FW_MAJOR_MINOR_MASK;
+		if (fw_mm >= FW_VERSION_MIN && fw_mm <= FW_VERSION_MAX)
+			return fw_mm;
+	}
+
+	return GAMEOS_FW_UNKNOWN;
+}
+
+static void populate_fw_info(GameosFwInfo *out, uint32_t raw_fw, const char *source)
+{
+	out->raw_fw = raw_fw;
+	sce_paf_snprintf(out->source, sizeof(out->source), "%s", source);
+
+	uint32_t mm = raw_fw & FW_MAJOR_MINOR_MASK;
+	if (mm == 0u) {
+		sce_paf_snprintf(out->fw_tag, sizeof(out->fw_tag), "unknown");
+		return;
+	}
+
+	unsigned maj = ((raw_fw >> 28) & 0xFu) * 10u + ((raw_fw >> 24) & 0xFu);
+	unsigned min = ((raw_fw >> 20) & 0xFu) * 10u + ((raw_fw >> 16) & 0xFu);
+	sce_paf_snprintf(out->fw_tag, sizeof(out->fw_tag), "%u.%02u", maj, min);
+
+	if (mm == FW_360_MM) {
+		out->supported = 1;
+		sce_paf_snprintf(out->data_subdir, sizeof(out->data_subdir), "fw360");
+	} else if (mm == FW_365_MM) {
+		out->supported = 1;
+		sce_paf_snprintf(out->data_subdir, sizeof(out->data_subdir), "fw365");
+	}
+}
+
+void gameos_detect_real_fw(GameosFwInfo *out)
+{
+	if (!out)
+		return;
+
+	sce_paf_memset(out, 0, sizeof(*out));
+
+	/* Layer 1: kernel SceSysmem module_nid + SceKblParam->current_fw_version */
+	if (is_stub_fn_linked((const void *)gameosLoaderGetRealFwVersion)) {
+		uint32_t kfw = GAMEOS_FW_UNKNOWN;
+		if (gameosLoaderGetRealFwVersion(&kfw) == GAMEOS_OK && kfw != GAMEOS_FW_UNKNOWN) {
+			populate_fw_info(out, kfw, "kernel");
+			return;
+		}
+	}
+
+	/* Layer 2: in-process SceLibKernel SceModuleInfo.fingerprint */
+	uint32_t fp_fw = detect_fw_from_libkernel_fp();
+	if (fp_fw != GAMEOS_FW_UNKNOWN) {
+		populate_fw_info(out, fp_fw, "libkernel");
+		return;
+	}
+
+	/* Layer 3: plaintext SceAppInfo.version from signed OS SELF on flash */
+	uint32_t self_fw = detect_fw_from_flash_self();
+	if (self_fw != GAMEOS_FW_UNKNOWN) {
+		populate_fw_info(out, self_fw, "self");
+		return;
+	}
+
+	populate_fw_info(out, GAMEOS_FW_UNKNOWN, "unknown");
 }
 
 void gameos_query_loader_status(GameosLoaderStatus *out)
@@ -448,9 +640,13 @@ static int patch_taihen_seg0(
 	return TAIHEN_OK;
 }
 
-static int patch_taihen_image(uint8_t *buf, uint32_t orig_sz, int *patched_out)
+static int patch_taihen_image(
+	const char *taihen_src,
+	uint8_t *buf,
+	uint32_t orig_sz,
+	int *patched_out)
 {
-	SceUID fd = sceIoOpen("ur0:tai/taihen.skprx", SCE_O_RDONLY, 0);
+	SceUID fd = sceIoOpen(taihen_src, SCE_O_RDONLY, 0);
 	if (fd < 0)
 		return fd;
 
@@ -484,14 +680,18 @@ static int patch_taihen_image(uint8_t *buf, uint32_t orig_sz, int *patched_out)
 	return ret;
 }
 
-/* clone ur0:tai/taihen.skprx and rewrite its config path to ur0:gameos/tai.txt */
+/* clone taihen.skprx (ur0:tai first, ux0:tai fallback) and rewrite its config path */
 static int prepare_gameos_taihen(int *patched_out)
 {
 	*patched_out = 0;
 
+	const char *taihen_src = "ur0:tai/taihen.skprx";
 	SceIoStat st;
-	if (sceIoGetstat("ur0:tai/taihen.skprx", &st) < 0)
-		return TAIHEN_ERR_STAT;
+	if (sceIoGetstat(taihen_src, &st) < 0) {
+		taihen_src = "ux0:tai/taihen.skprx";
+		if (sceIoGetstat(taihen_src, &st) < 0)
+			return TAIHEN_ERR_STAT;
+	}
 	if (st.st_size < TAIHEN_MIN_SIZE || st.st_size > TAIHEN_MAX_SIZE)
 		return TAIHEN_ERR_BAD_SIZE;
 
@@ -500,14 +700,34 @@ static int prepare_gameos_taihen(int *patched_out)
 	if (!buf)
 		return TAIHEN_ERR_NO_MEM;
 
-	int ret = patch_taihen_image(buf, orig_sz, patched_out);
+	int ret = patch_taihen_image(taihen_src, buf, orig_sz, patched_out);
 	sce_paf_free(buf);
 	return ret;
+}
+
+static int installed_fw_matches_detected(const GameosFwInfo *fw)
+{
+	if (!fw || !fw->supported)
+		return 0;
+
+	char installed[16];
+	int len = read_small_text(GAMEOS_FW_TARGET_PATH, installed, sizeof(installed));
+	if (len < 4) {
+		/* legacy installs prior to dual-FW support only shipped 3.65 */
+		return (fw->raw_fw & FW_MAJOR_MINOR_MASK) == FW_365_MM;
+	}
+
+	return sce_paf_memcmp(installed, fw->fw_tag, 4) == 0;
 }
 
 int gameos_is_profile_installed(GameosProfile profile)
 {
 	if ((unsigned)profile >= (unsigned)GAMEOS_PROFILE_COUNT)
+		return 0;
+
+	GameosFwInfo fw;
+	gameos_detect_real_fw(&fw);
+	if (!installed_fw_matches_detected(&fw))
 		return 0;
 
 	const ProfileSpec &spec = s_profile_specs[profile];
@@ -549,18 +769,36 @@ int gameos_is_installed(void)
 	return gameos_is_profile_installed(GAMEOS_PROFILE_DEFAULT);
 }
 
-static int install_payload_files(uint8_t *copy_buf, GameosInstallResult *res)
+static int install_payload_files(
+	const GameosFwInfo *fw,
+	uint8_t *copy_buf,
+	GameosInstallResult *res)
 {
-	for (int i = 0; i < NUM_PAYLOADS; i++) {
+	for (int i = 0; i < NUM_FW_PAYLOADS; i++) {
 		char src[128], dst[128];
-		sce_paf_snprintf(src, sizeof(src), "app0:data/%s", s_payload_files[i]);
-		sce_paf_snprintf(dst, sizeof(dst), "%s/%s", UR0_DIR, s_payload_files[i]);
+		sce_paf_snprintf(src, sizeof(src), "app0:data/%s/%s", fw->data_subdir, s_fw_payload_files[i]);
+		sce_paf_snprintf(dst, sizeof(dst), "%s/%s", UR0_DIR, s_fw_payload_files[i]);
 
 		int r = copy_file(src, dst, copy_buf, COPY_BUF_SZ);
 		if (r < 0) {
 			sce_paf_snprintf(
 				res->error_msg, sizeof(res->error_msg),
-				"Failed to install %s (0x%08X).", s_payload_files[i], r);
+				"Failed to install %s/%s (0x%08X).", fw->data_subdir, s_fw_payload_files[i], r);
+			return r;
+		}
+		res->copied_count++;
+	}
+
+	for (int i = 0; i < NUM_SHARED_PAYLOADS; i++) {
+		char src[128], dst[128];
+		sce_paf_snprintf(src, sizeof(src), "app0:data/%s", s_shared_payload_files[i]);
+		sce_paf_snprintf(dst, sizeof(dst), "%s/%s", UR0_DIR, s_shared_payload_files[i]);
+
+		int r = copy_file(src, dst, copy_buf, COPY_BUF_SZ);
+		if (r < 0) {
+			sce_paf_snprintf(
+				res->error_msg, sizeof(res->error_msg),
+				"Failed to install %s (0x%08X).", s_shared_payload_files[i], r);
 			return r;
 		}
 		res->copied_count++;
@@ -584,6 +822,20 @@ int gameos_install(GameosInstallResult *out)
 	sce_paf_memset(&res, 0, sizeof(res));
 	res.total_count = NUM_PAYLOADS;
 
+	GameosFwInfo fw;
+	gameos_detect_real_fw(&fw);
+	sce_paf_snprintf(res.fw_tag, sizeof(res.fw_tag), "%s", fw.fw_tag);
+
+	if (!fw.supported) {
+		sce_paf_snprintf(
+			res.error_msg, sizeof(res.error_msg),
+			"Unsupported real firmware (%s).\n\nGameOS supports 3.60 and 3.65 CEX.",
+			fw.fw_tag);
+		if (out)
+			*out = res;
+		return SYNC_ERR_UNSUPPORTED_FW;
+	}
+
 	sceIoMkdir(UR0_DIR, 0777);
 	sceIoMkdir(UR0_DIR "/kd", 0777);
 	sceIoMkdir(UR0_DIR "/us", 0777);
@@ -597,7 +849,7 @@ int gameos_install(GameosInstallResult *out)
 		return SYNC_ERR_NO_MEM;
 	}
 
-	int ret = install_payload_files(copy_buf, &res);
+	int ret = install_payload_files(&fw, copy_buf, &res);
 	sce_paf_free(copy_buf);
 	if (ret < 0) {
 		if (out)
@@ -606,6 +858,10 @@ int gameos_install(GameosInstallResult *out)
 	}
 
 	res.taihen_ret = prepare_gameos_taihen(&res.taihen_hits);
+
+	char fw_line[16];
+	sce_paf_snprintf(fw_line, sizeof(fw_line), "%s\n", fw.fw_tag);
+	write_text_file(GAMEOS_FW_TARGET_PATH, fw_line);
 
 	char app_stamp[128];
 	if (read_small_text("app0:data/sync_stamp.txt", app_stamp, sizeof(app_stamp)) > 0)
@@ -675,6 +931,25 @@ int gameos_prepare_boot(const char *self_path, GameosProfile profile, char *err_
 	if ((unsigned)profile >= (unsigned)GAMEOS_PROFILE_COUNT) {
 		sce_paf_snprintf(err_buf, err_sz, "Invalid GameOS profile selected.");
 		return SYNC_ERR_BAD_PROFILE;
+	}
+
+	GameosFwInfo fw;
+	gameos_detect_real_fw(&fw);
+	if (!fw.supported) {
+		sce_paf_snprintf(
+			err_buf, err_sz,
+			"Unsupported real firmware (%s).\n\nGameOS supports 3.60 and 3.65 CEX.",
+			fw.fw_tag);
+		return SYNC_ERR_UNSUPPORTED_FW;
+	}
+
+	if (!installed_fw_matches_detected(&fw)) {
+		sce_paf_snprintf(
+			err_buf, err_sz,
+			"Installed GameOS files do not match real firmware (%s).\n\n"
+			"Reinstall GameOS from [Manage GameOS] first.",
+			fw.fw_tag);
+		return SYNC_ERR_FW_MISMATCH;
 	}
 
 	if (!gameos_is_profile_installed(profile)) {

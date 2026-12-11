@@ -154,6 +154,42 @@ static void log_printf(const char *fmt, ...)
 		g_log_len = (int)sizeof(g_log_buf) - 1;
 }
 
+#define BUDGET_SCAN_START			0x10040
+#define BUDGET_SCAN_END				0x100A0
+#define BUDGET_KERNEL_PBASE			0x40200000u
+#define BUDGET_CDRAM_SIZE_128M		0x08000000u
+#define BUDGET_GAME_MIN_MAIN		0x19000000u	/* 400 MiB */
+
+static SceUID g_budget_kernel = GAMEOS_BUDGET_KERNEL;
+static SceUID g_budget_shell  = GAMEOS_BUDGET_SHELL;
+static SceUID g_budget_game   = GAMEOS_BUDGET_GAME;
+
+static void resolve_budget_uids(void)
+{
+	for (SceUID uid = BUDGET_SCAN_START; uid < BUDGET_SCAN_END; uid++) {
+		GameosBudgetInfo info;
+		memset(&info, 0, sizeof(info));
+		info.size = sizeof(info);
+
+		if (gameosGetBudgetInfo(uid, &info) != 0)
+			continue;
+
+		uint32_t main_base  = info.part[GAMEOS_BUDGET_PART_MAIN].pbase;
+		uint32_t main_size  = info.part[GAMEOS_BUDGET_PART_MAIN].psize;
+		uint32_t cdram_size = info.part[GAMEOS_BUDGET_PART_CDRAM].psize;
+
+		if (info.count == 1u && main_base == BUDGET_KERNEL_PBASE)
+			g_budget_kernel = uid;
+		else if (info.count == 2u && cdram_size == BUDGET_CDRAM_SIZE_128M)
+			g_budget_shell = uid;
+		else if (info.count >= 4u && main_size >= BUDGET_GAME_MIN_MAIN &&
+		         cdram_size == BUDGET_CDRAM_SIZE_128M)
+			g_budget_game = uid;
+	}
+
+	gameos_overlay_set_game_budget(g_budget_game);
+}
+
 static void log_budget(const char *tag, SceUID bid)
 {
 	static const char *const slot_names[GAMEOS_BUDGET_PART_MAX] = {
@@ -626,8 +662,8 @@ static ExitReason wait_for_app_exit(SceUID pid)
 		if (!logged_post && ticks >= POST_LAUNCH_LOG_TICKS) {
 			logged_post = 1;
 			log_printf("[mem] Post-launch (+2s) budgets:\n");
-			log_budget("KERNEL", GAMEOS_BUDGET_KERNEL);
-			log_budget("GAME",   GAMEOS_BUDGET_GAME);
+			log_budget("KERNEL", g_budget_kernel);
+			log_budget("GAME",   g_budget_game);
 			log_all_phymemparts();
 			log_process_modules(pid);
 			log_flush();
@@ -650,8 +686,8 @@ static ExitReason wait_for_app_exit(SceUID pid)
 
 		if (!logged_post) {
 			log_printf("[mem] Early-exit (ticks=%d) budgets:\n", ticks);
-			log_budget("KERNEL", GAMEOS_BUDGET_KERNEL);
-			log_budget("GAME",   GAMEOS_BUDGET_GAME);
+			log_budget("KERNEL", g_budget_kernel);
+			log_budget("GAME",   g_budget_game);
 			log_all_phymemparts();
 		}
 
@@ -670,12 +706,13 @@ static int gameos_main_thread(SceSize args, void *argp)
 	/* wait for sysstatemgr afterBoot() before mounting and launching */
 	ksceKernelDelayThread(BOOT_SETTLE_US);
 
+	resolve_budget_uids();
 	log_printf("=== PS Vita GameOS Boot ===\n");
 	log_kernel_plugins();
 	log_printf("[mem] Pre-launch budgets:\n");
-	log_budget("KERNEL", GAMEOS_BUDGET_KERNEL);
-	log_budget("SHELL",  GAMEOS_BUDGET_SHELL);
-	log_budget("GAME",   GAMEOS_BUDGET_GAME);
+	log_budget("KERNEL", g_budget_kernel);
+	log_budget("SHELL",  g_budget_shell);
+	log_budget("GAME",   g_budget_game);
 	log_flush();
 
 	int storage_ret = setup_sd2vita_storage();

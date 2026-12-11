@@ -1,11 +1,11 @@
 # PSP2 GameOS
 **DEVELOPER USE ONLY** 
 
-A minimal, shell-less gaming OS environment for PSP2 (`3.650.011` CEX Enso) that warm-resets the kernel into a stripped configuration to reclaim more memory (max main: 482 MiB, max CDRAM: 128 MiB) for applications.
+A minimal, shell-less gaming OS environment for PSP2 (3.60/3.65 Enso) that warm-resets the kernel into a stripped configuration to reclaim more memory (max main: 482 MiB, max CDRAM: 128 MiB) for applications.
 
 ## Requirements
 
-- **3.65 Enso**
+- **3.60 Enso or 3.65 Enso**
 - SD2VITA as `ux0:`
 
 ## Installation & Usage
@@ -18,7 +18,7 @@ A minimal, shell-less gaming OS environment for PSP2 (`3.650.011` CEX Enso) that
    ur0:tai/gameos_loader.skprx
    ```
 4. Launch an app through **GameOS → Start GameOS** (or directly from LiveArea for apps using the GameOS SDK).
-5. Press **POWER** or **PS + START** (or exit the app) to reboot cleanly back to stock 3.65 Enso. Hold **POWER** for 5–10 seconds if an app freezes.
+5. Press **POWER** or **PS + START** (or exit the app) to reboot cleanly back to stock Enso. Hold **POWER** for 5–10 seconds if an app freezes.
 
 ## GameOS controls
 

@@ -19,6 +19,7 @@ typedef struct GameosOverlayLog {
 	int      thread_uid;
 } GameosOverlayLog;
 
+void           gameos_overlay_set_game_budget(SceUID budget_uid);
 int            gameos_overlay_start(int is_12h_clock, GameosOverlayLog *out_log);
 void           gameos_overlay_show_exiting(SceUID app_pid);
 void           gameos_overlay_stop(void);

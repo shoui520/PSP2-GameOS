@@ -6,6 +6,8 @@
 VITASDK     ?= /usr/local/vitasdk
 PAF_VITASDK ?= $(VITASDK)
 FW_DIR      ?=
+FW_365_DIR  ?= $(FW_DIR)
+FW_360_DIR  ?=
 MKFSELF     ?=
 CXML_TOOL   ?= psp2cxml-tool
 
@@ -19,9 +21,9 @@ BUILD       := $(ROOT)/build
 DIST        := $(ROOT)/dist
 
 CMAKE       := VITASDK=$(VITASDK) PATH=$(BIN):$$PATH cmake
-PAF_CMAKE   := VITASDK=$(PAF_VITASDK) FW_DIR=$(FW_DIR) CXML_TOOL=$(CXML_TOOL) PATH=$(PAF_BIN):$$PATH cmake
+PAF_CMAKE   := VITASDK=$(PAF_VITASDK) FW_DIR=$(FW_365_DIR) CXML_TOOL=$(CXML_TOOL) PATH=$(PAF_BIN):$$PATH cmake
 
-.PHONY: all trampoline nsbl_hooks stubs_365 loader patch supervisor stubs net_ps_stub nid_check memtest sdk sdk_example manager dist clean
+.PHONY: all trampoline nsbl_hooks stubs_360 stubs_365 loader patch supervisor stubs net_ps_stub nid_check memtest sdk sdk_example manager dist clean
 
 all: dist
 
@@ -32,13 +34,20 @@ $(BUILD)/trampoline_bin.h: boot/trampoline/trampoline.S boot/trampoline/trampoli
 	$(OBJCOPY) -O binary $(BUILD)/trampoline.elf $(BUILD)/trampoline.bin
 	xxd -i -n trampoline_bin $(BUILD)/trampoline.bin > $(BUILD)/trampoline_bin.h
 
-nsbl_hooks: $(BUILD)/nsbl_hooks.bin
-$(BUILD)/nsbl_hooks.bin: boot/nsbl_hooks/nsbl_hooks.c boot/nsbl_hooks/nsbl_hooks.ld include/gameos_shared.h
+nsbl_hooks: $(BUILD)/nsbl_hooks_360.bin $(BUILD)/nsbl_hooks_365.bin
+$(BUILD)/nsbl_hooks_365.bin: boot/nsbl_hooks/nsbl_hooks.c boot/nsbl_hooks/nsbl_hooks.ld include/gameos_shared.h
 	@mkdir -p $(BUILD)
 	$(CC) -mcpu=cortex-a9 -mthumb -Os -ffreestanding -fno-builtin -fno-stack-protector \
-	      -fno-zero-initialized-in-bss -nostdlib -Wall -Wextra \
-	      -T boot/nsbl_hooks/nsbl_hooks.ld boot/nsbl_hooks/nsbl_hooks.c -o $(BUILD)/nsbl_hooks.elf
-	$(OBJCOPY) -O binary $(BUILD)/nsbl_hooks.elf $(BUILD)/nsbl_hooks.bin
+	      -fno-zero-initialized-in-bss -nostdlib -Wall -Wextra -DGAMEOS_BUILD_FW_365 \
+	      -T boot/nsbl_hooks/nsbl_hooks.ld boot/nsbl_hooks/nsbl_hooks.c -o $(BUILD)/nsbl_hooks_365.elf
+	$(OBJCOPY) -O binary $(BUILD)/nsbl_hooks_365.elf $(BUILD)/nsbl_hooks_365.bin
+
+$(BUILD)/nsbl_hooks_360.bin: boot/nsbl_hooks/nsbl_hooks.c boot/nsbl_hooks/nsbl_hooks.ld include/gameos_shared.h
+	@mkdir -p $(BUILD)
+	$(CC) -mcpu=cortex-a9 -mthumb -Os -ffreestanding -fno-builtin -fno-stack-protector \
+	      -fno-zero-initialized-in-bss -nostdlib -Wall -Wextra -DGAMEOS_BUILD_FW_360 \
+	      -T boot/nsbl_hooks/nsbl_hooks.ld boot/nsbl_hooks/nsbl_hooks.c -o $(BUILD)/nsbl_hooks_360.elf
+	$(OBJCOPY) -O binary $(BUILD)/nsbl_hooks_360.elf $(BUILD)/nsbl_hooks_360.bin
 
 stubs_365: $(BUILD)/stubs_365/libSceProcessmgrForDriver_365_stub.a
 $(BUILD)/stubs_365/libSceProcessmgrForDriver_365_stub.a: include/stubs_365.yml
@@ -47,32 +56,51 @@ $(BUILD)/stubs_365/libSceProcessmgrForDriver_365_stub.a: include/stubs_365.yml
 	$(BIN)/vita-libs-gen include/stubs_365.yml $(BUILD)/stubs_365
 	$(MAKE) -C $(BUILD)/stubs_365 ARCH=$(BIN)/arm-vita-eabi
 
+stubs_360: $(BUILD)/stubs_360/libSceProcessmgrForDriver_stub.a
+$(BUILD)/stubs_360/libSceProcessmgrForDriver_stub.a: include/stubs_360.yml
+	@rm -rf $(BUILD)/stubs_360
+	@mkdir -p $(BUILD)/stubs_360
+	$(BIN)/vita-libs-gen include/stubs_360.yml $(BUILD)/stubs_360
+	$(MAKE) -C $(BUILD)/stubs_360 ARCH=$(BIN)/arm-vita-eabi
+
 loader: trampoline
 	$(CMAKE) -S boot/loader -B $(BUILD)/boot/loader
 	$(CMAKE) --build $(BUILD)/boot/loader
 
 patch: nsbl_hooks
-	VITASDK=$(VITASDK) FW_DIR=$(FW_DIR) MKFSELF=$(MKFSELF) python3 tools/patch_365.py
+	VITASDK=$(VITASDK) FW_VER=365 FW_DIR=$(FW_365_DIR) MKFSELF=$(MKFSELF) python3 tools/patch_365.py
+	VITASDK=$(VITASDK) FW_VER=360 FW_DIR=$(FW_360_DIR) MKFSELF=$(MKFSELF) python3 tools/patch_365.py
 
-supervisor: stubs_365 stubs
-	$(CMAKE) -S kernel/supervisor -B $(BUILD)/kernel/supervisor -DGAMEOS_BUILD_DIR=$(BUILD)
-	$(CMAKE) --build $(BUILD)/kernel/supervisor
+stubs: stubs_360 stubs_365
+	$(CMAKE) -S kernel/stubs -B $(BUILD)/kernel/stubs_365 -DGAMEOS_BUILD_DIR=$(BUILD) -DGAMEOS_FW=365
+	$(CMAKE) --build $(BUILD)/kernel/stubs_365
+	$(CMAKE) -S kernel/stubs -B $(BUILD)/kernel/stubs_360 -DGAMEOS_BUILD_DIR=$(BUILD) -DGAMEOS_FW=360
+	$(CMAKE) --build $(BUILD)/kernel/stubs_360
 
-stubs: stubs_365
-	$(CMAKE) -S kernel/stubs -B $(BUILD)/kernel/stubs -DGAMEOS_BUILD_DIR=$(BUILD)
-	$(CMAKE) --build $(BUILD)/kernel/stubs
+supervisor: stubs
+	$(CMAKE) -S kernel/supervisor -B $(BUILD)/kernel/supervisor_365 -DGAMEOS_BUILD_DIR=$(BUILD) -DGAMEOS_FW=365
+	$(CMAKE) --build $(BUILD)/kernel/supervisor_365
+	$(CMAKE) -S kernel/supervisor -B $(BUILD)/kernel/supervisor_360 -DGAMEOS_BUILD_DIR=$(BUILD) -DGAMEOS_FW=360
+	$(CMAKE) --build $(BUILD)/kernel/supervisor_360
 
 net_ps_stub:
 	$(CMAKE) -S kernel/net_ps_stub -B $(BUILD)/kernel/net_ps_stub
 	$(CMAKE) --build $(BUILD)/kernel/net_ps_stub
 
 nid_check: loader supervisor stubs net_ps_stub
-	FW_DIR=$(FW_DIR) python3 tools/check_nids_365.py --allow-taihen \
-		--extra-elf $(BUILD)/kernel/stubs/gameos_stubs.velf \
+	FW_VER=3.65 FW_DIR=$(FW_365_DIR) python3 tools/check_nids_365.py --allow-taihen \
+		--extra-elf $(BUILD)/kernel/stubs_365/gameos_stubs.velf \
 		$(BUILD)/boot/loader/gameos_loader.velf \
-		$(BUILD)/kernel/supervisor/gameos.velf
-	FW_DIR=$(FW_DIR) python3 tools/check_nids_365.py \
-		$(BUILD)/kernel/stubs/gameos_stubs.velf \
+		$(BUILD)/kernel/supervisor_365/gameos.velf
+	FW_VER=3.65 FW_DIR=$(FW_365_DIR) python3 tools/check_nids_365.py \
+		$(BUILD)/kernel/stubs_365/gameos_stubs.velf \
+		$(BUILD)/kernel/net_ps_stub/net_ps_stub.velf
+	FW_VER=3.60 FW_DIR=$(FW_360_DIR) python3 tools/check_nids_365.py --allow-taihen \
+		--extra-elf $(BUILD)/kernel/stubs_360/gameos_stubs.velf \
+		$(BUILD)/boot/loader/gameos_loader.velf \
+		$(BUILD)/kernel/supervisor_360/gameos.velf
+	FW_VER=3.60 FW_DIR=$(FW_360_DIR) python3 tools/check_nids_365.py \
+		$(BUILD)/kernel/stubs_360/gameos_stubs.velf \
 		$(BUILD)/kernel/net_ps_stub/net_ps_stub.velf
 
 memtest: stubs

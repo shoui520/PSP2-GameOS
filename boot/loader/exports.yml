@@ -14,3 +14,4 @@ GameosLoader:
         - gameosLoaderGetStatus
         - gameosLoaderCheckProfile
         - gameosLoaderWriteBootCfg
+        - gameosLoaderGetRealFwVersion

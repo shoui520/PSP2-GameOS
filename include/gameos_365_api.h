@@ -73,12 +73,18 @@ typedef struct GameosMountPoint {
 
 _Static_assert(sizeof(GameosMountPoint) == 0x38, "GameosMountPoint size");
 
-/* 3.65-CEX iofilemgr seg0 mount-point offsets */
+/* SceIofilemgr seg0 mount-point offsets */
+#ifdef GAMEOS_BUILD_FW_360
+#define GAMEOS_IOFILEMGR_UX0_DATA_OFF		0x1D594u
+#define GAMEOS_IOFILEMGR_UX0_INT_DATA_OFF	0x1D740u
+#define GAMEOS_IOFILEMGR_UMA0_DATA_OFF		0x1D924u
+#else
 #define GAMEOS_IOFILEMGR_UX0_DATA_OFF		0x1D6ECu
 #define GAMEOS_IOFILEMGR_UX0_INT_DATA_OFF	0x1D898u
 #define GAMEOS_IOFILEMGR_UMA0_DATA_OFF		0x1DA7Cu
+#endif
 
-/* 3.65-CEX SceGpuEs4 seg1 processMemoryContexts head offset */
+/* 3.60/3.65-CEX SceGpuEs4 seg1 processMemoryContexts head offset */
 #define GAMEOS_GPU_ES4_PROC_CTX_LIST_OFF	0x1030u
 
 typedef struct GameosKernelProcessOpt {

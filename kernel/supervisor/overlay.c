@@ -816,13 +816,21 @@ static void sample_cpu_usage(uint64_t now)
 		g_cpu_prev_idle[i] = si.cpuInfo[i].idleClock;
 }
 
+static SceUID   g_game_budget_uid = GAMEOS_BUDGET_GAME;
+
+void gameos_overlay_set_game_budget(SceUID budget_uid)
+{
+	if (budget_uid > 0)
+		g_game_budget_uid = budget_uid;
+}
+
 static void sample_budget_usage(void)
 {
 	GameosBudgetInfo bi;
 	memset(&bi, 0, sizeof(bi));
 	bi.size = sizeof(bi);
 
-	if (gameosGetBudgetInfo(GAMEOS_BUDGET_GAME, &bi) != 0)
+	if (gameosGetBudgetInfo(g_game_budget_uid, &bi) != 0)
 		return;
 
 	uint32_t m_tot  = bi.part[GAMEOS_BUDGET_PART_MAIN].psize;

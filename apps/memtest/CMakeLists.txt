@@ -18,7 +18,7 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu11 -Wall -Wextra -O2")
 
 add_executable(gameos_memtest main.c)
 target_link_libraries(gameos_memtest
-  ${GAMEOS_BUILD_DIR}/kernel/stubs/stubs/libGameosStubs_stub_weak.a
+  ${GAMEOS_BUILD_DIR}/kernel/stubs_365/stubs/libGameosStubs_stub_weak.a
   SceGxm_stub
   SceDisplay_stub
   SceCtrl_stub

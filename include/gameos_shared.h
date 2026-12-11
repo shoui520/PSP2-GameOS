@@ -96,6 +96,12 @@ typedef enum GameosProfile {
 
 #define GAMEOS_DIR_PATH				"ur0:gameos"
 #define GAMEOS_BOOT_CFG_PATH		"ur0:gameos/boot.cfg"
+#define GAMEOS_FW_TARGET_PATH		"ur0:gameos/.fw_target"
+
+/* real (unspoofed) CEX firmware identifiers */
+#define GAMEOS_FW_UNKNOWN			0x00000000u
+#define GAMEOS_FW_360				0x03600000u
+#define GAMEOS_FW_365				0x03650011u
 
 #define GAMEOS_NSBL_DEFAULT_PATH	"ur0:gameos/nsbl.bin"
 #define GAMEOS_NSBL_NET_PATH		"ur0:gameos/nsbl_net.bin"
@@ -125,6 +131,8 @@ typedef enum {
 	GAMEOS_ERR_BAD_PROFILE     = -0x18,
 	GAMEOS_ERR_BAD_PATH        = -0x19,
 	GAMEOS_ERR_CFG_WRITE       = -0x1A,
+	GAMEOS_ERR_FW_MISMATCH     = -0x1B,
+	GAMEOS_ERR_UNSUPPORTED_FW  = -0x1C,
 } GameosLoaderErr;
 
 /* syscalls exported by gameos_loader.skprx (stock OS) */
@@ -132,6 +140,7 @@ int gameosLoaderBoot(const GameosBootRequest *req);
 int gameosLoaderGetStatus(uint32_t *out_version);
 int gameosLoaderCheckProfile(uint32_t profile);
 int gameosLoaderWriteBootCfg(const char *self_path);
+int gameosLoaderGetRealFwVersion(uint32_t *out_fw);
 
 /* syscall exported by gameos_stubs.skprx (active only inside GameOS) */
 uint32_t gameosRuntimeGetVersion(void);

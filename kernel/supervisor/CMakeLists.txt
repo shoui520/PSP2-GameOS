@@ -13,23 +13,32 @@ include("${VITASDK}/share/vita.cmake" REQUIRED)
 if(NOT DEFINED GAMEOS_BUILD_DIR)
   get_filename_component(GAMEOS_BUILD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../build" ABSOLUTE)
 endif()
+if(NOT DEFINED GAMEOS_FW)
+  set(GAMEOS_FW "365")
+endif()
 
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu11 -Wl,-q -Wall -Wextra -O2 -fno-inline")
+set(STUBS_DIR "${GAMEOS_BUILD_DIR}/stubs_${GAMEOS_FW}")
+if(GAMEOS_FW STREQUAL "360")
+  set(STUB_SFX "")
+else()
+  set(STUB_SFX "_${GAMEOS_FW}")
+endif()
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu11 -Wl,-q -Wall -Wextra -O2 -fno-inline -DGAMEOS_BUILD_FW_${GAMEOS_FW}")
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -nostdlib")
 
 add_executable(gameos gameos.c overlay.c crash.c)
 target_link_libraries(gameos
-  ${GAMEOS_BUILD_DIR}/kernel/stubs/stubs/libGameosStubsForKernel_stub.a
-  ${GAMEOS_BUILD_DIR}/stubs_365/libSceProcessmgrForDriver_365_stub.a
-  ${GAMEOS_BUILD_DIR}/stubs_365/libSceModulemgrForKernel_365_stub.a
-  ${GAMEOS_BUILD_DIR}/stubs_365/libSceSysmemForKernel_365_stub.a
-  ${GAMEOS_BUILD_DIR}/stubs_365/libSceSysmemForDriver_365_stub.a
-  ${GAMEOS_BUILD_DIR}/stubs_365/libScePowerForDriver_365_stub.a
-  ${GAMEOS_BUILD_DIR}/stubs_365/libSceThreadmgrForDriver_365_stub.a
-  ${GAMEOS_BUILD_DIR}/stubs_365/libSceRtcForDriver_365_stub.a
-  ${GAMEOS_BUILD_DIR}/stubs_365/libSceRegMgrForDriver_365_stub.a
-  ${GAMEOS_BUILD_DIR}/stubs_365/libSceCtrlForDriver_365_stub.a
-  ${GAMEOS_BUILD_DIR}/stubs_365/libSceDisplayForDriver_365_stub.a
+  ${GAMEOS_BUILD_DIR}/kernel/stubs_${GAMEOS_FW}/stubs/libGameosStubsForKernel_stub.a
+  ${STUBS_DIR}/libSceProcessmgrForDriver${STUB_SFX}_stub.a
+  ${STUBS_DIR}/libSceModulemgrForKernel${STUB_SFX}_stub.a
+  ${STUBS_DIR}/libSceSysmemForKernel${STUB_SFX}_stub.a
+  ${STUBS_DIR}/libSceSysmemForDriver${STUB_SFX}_stub.a
+  ${STUBS_DIR}/libScePowerForDriver${STUB_SFX}_stub.a
+  ${STUBS_DIR}/libSceThreadmgrForDriver${STUB_SFX}_stub.a
+  ${STUBS_DIR}/libSceRtcForDriver${STUB_SFX}_stub.a
+  ${STUBS_DIR}/libSceRegMgrForDriver${STUB_SFX}_stub.a
+  ${STUBS_DIR}/libSceCtrlForDriver${STUB_SFX}_stub.a
+  ${STUBS_DIR}/libSceDisplayForDriver${STUB_SFX}_stub.a
   taihenForKernel_stub
   SceAppMgrForDriver_stub
   SceProcessmgrForDriver_stub

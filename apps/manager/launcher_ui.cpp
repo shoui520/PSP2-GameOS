@@ -1456,14 +1456,21 @@ static void handle_worker_completion(void)
 		GameosLoaderStatus lst;
 		gameos_query_loader_status(&lst);
 
+		char msg[256];
+		const char *fw_label = g_install_res.fw_tag[0] ? g_install_res.fw_tag : "CEX";
 		if (lst.stub_linked) {
-			show_ok_dialog(L"GameOS has been installed.");
+			sce_paf_snprintf(
+				msg, sizeof(msg),
+				"GameOS (%s) has been installed.", fw_label);
 		} else {
-			show_ok_dialog(
-				L"GameOS has been installed.\n\n"
-				L"Add ur0:tai/gameos_loader.skprx under *KERNEL in ur0:tai/config.txt "
-				L"and restart your system.");
+			sce_paf_snprintf(
+				msg, sizeof(msg),
+				"GameOS (%s) has been installed.\n\n"
+				"Add ur0:tai/gameos_loader.skprx under *KERNEL in ur0:tai/config.txt "
+				"and restart your system.",
+				fw_label);
 		}
+		show_ok_dialog(utf8_to_ws(msg));
 		return;
 	}
 

@@ -62,52 +62,42 @@ add_custom_command(
 )
 add_custom_target(gameos_rco ALL DEPENDS ${OUT_RES_DIR}/gameos_plugin.rco)
 
-# Content-hashed payload stamp
+# Content-hashed payload stamp (covers both 3.60-CEX and 3.65-CEX payloads)
+set(STAMP_INPUTS
+  ${GAMEOS_BUILD_DIR}/boot/loader/gameos_loader.skprx
+  ${GAMEOS_ROOT}/config/psp2config.txt
+  ${GAMEOS_ROOT}/config/psp2cfg_n.txt
+  ${GAMEOS_BUILD_DIR}/kernel/net_ps_stub/net_ps_stub.skprx
+)
+foreach(FW 360 365)
+  list(APPEND STAMP_INPUTS
+    ${GAMEOS_BUILD_DIR}/patched_${FW}/nsbl.bin
+    ${GAMEOS_BUILD_DIR}/patched_${FW}/nsbl_net.bin
+    ${GAMEOS_BUILD_DIR}/patched_${FW}/boot_bundle.bin
+    ${GAMEOS_BUILD_DIR}/patched_${FW}/boot_bundle_venezia.bin
+    ${GAMEOS_BUILD_DIR}/patched_${FW}/boot_bundle_net.bin
+    ${GAMEOS_BUILD_DIR}/patched_${FW}/boot_bundle_venezia_net.bin
+    ${GAMEOS_BUILD_DIR}/patched_${FW}/appmgr.skprx
+    ${GAMEOS_BUILD_DIR}/kernel/supervisor_${FW}/gameos.skprx
+    ${GAMEOS_BUILD_DIR}/kernel/stubs_${FW}/gameos_stubs.skprx
+    ${GAMEOS_BUILD_DIR}/patched_${FW}/kd/av_config.skprx
+    ${GAMEOS_BUILD_DIR}/patched_${FW}/kd/power.skprx
+    ${GAMEOS_BUILD_DIR}/patched_${FW}/kd/net_ps.skprx
+    ${GAMEOS_BUILD_DIR}/patched_${FW}/kd/sysmodule_net.skprx
+    ${GAMEOS_BUILD_DIR}/patched_${FW}/us/libnetctl.suprx
+    ${GAMEOS_BUILD_DIR}/patched_${FW}/us/libshellsvc.suprx
+  )
+endforeach()
+
 add_custom_command(
   OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/sync_stamp.txt
   COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/gen_stamp.py
     ${CMAKE_CURRENT_BINARY_DIR}/sync_stamp.txt
-    ${GAMEOS_BUILD_DIR}/boot/loader/gameos_loader.skprx
-    ${GAMEOS_BUILD_DIR}/patched/nsbl.bin
-    ${GAMEOS_BUILD_DIR}/patched/nsbl_net.bin
-    ${GAMEOS_BUILD_DIR}/patched/boot_bundle.bin
-    ${GAMEOS_BUILD_DIR}/patched/boot_bundle_venezia.bin
-    ${GAMEOS_BUILD_DIR}/patched/boot_bundle_net.bin
-    ${GAMEOS_BUILD_DIR}/patched/boot_bundle_venezia_net.bin
-    ${GAMEOS_BUILD_DIR}/patched/appmgr.skprx
-    ${GAMEOS_BUILD_DIR}/kernel/supervisor/gameos.skprx
-    ${GAMEOS_BUILD_DIR}/kernel/stubs/gameos_stubs.skprx
-    ${GAMEOS_ROOT}/config/psp2config.txt
-    ${GAMEOS_ROOT}/config/psp2cfg_n.txt
-    ${GAMEOS_BUILD_DIR}/patched/kd/av_config.skprx
-    ${GAMEOS_BUILD_DIR}/patched/kd/power.skprx
-    ${GAMEOS_BUILD_DIR}/patched/kd/net_ps.skprx
-    ${GAMEOS_BUILD_DIR}/kernel/net_ps_stub/net_ps_stub.skprx
-    ${GAMEOS_BUILD_DIR}/patched/kd/sysmodule_net.skprx
-    ${GAMEOS_BUILD_DIR}/patched/us/libnetctl.suprx
-    ${GAMEOS_BUILD_DIR}/patched/us/libshellsvc.suprx
+    ${STAMP_INPUTS}
   DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/gen_stamp.py
-    ${GAMEOS_BUILD_DIR}/boot/loader/gameos_loader.skprx
-    ${GAMEOS_BUILD_DIR}/patched/nsbl.bin
-    ${GAMEOS_BUILD_DIR}/patched/nsbl_net.bin
-    ${GAMEOS_BUILD_DIR}/patched/boot_bundle.bin
-    ${GAMEOS_BUILD_DIR}/patched/boot_bundle_venezia.bin
-    ${GAMEOS_BUILD_DIR}/patched/boot_bundle_net.bin
-    ${GAMEOS_BUILD_DIR}/patched/boot_bundle_venezia_net.bin
-    ${GAMEOS_BUILD_DIR}/patched/appmgr.skprx
-    ${GAMEOS_BUILD_DIR}/kernel/supervisor/gameos.skprx
-    ${GAMEOS_BUILD_DIR}/kernel/stubs/gameos_stubs.skprx
-    ${GAMEOS_ROOT}/config/psp2config.txt
-    ${GAMEOS_ROOT}/config/psp2cfg_n.txt
-    ${GAMEOS_BUILD_DIR}/patched/kd/av_config.skprx
-    ${GAMEOS_BUILD_DIR}/patched/kd/power.skprx
-    ${GAMEOS_BUILD_DIR}/patched/kd/net_ps.skprx
-    ${GAMEOS_BUILD_DIR}/kernel/net_ps_stub/net_ps_stub.skprx
-    ${GAMEOS_BUILD_DIR}/patched/kd/sysmodule_net.skprx
-    ${GAMEOS_BUILD_DIR}/patched/us/libnetctl.suprx
-    ${GAMEOS_BUILD_DIR}/patched/us/libshellsvc.suprx
-  COMMENT "Computing GameOS payload sync stamp"
+    ${STAMP_INPUTS}
+  COMMENT "Computing GameOS dual-FW payload sync stamp"
 )
 add_custom_target(gameos_sync_stamp ALL DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/sync_stamp.txt)
 
@@ -150,6 +140,7 @@ target_link_libraries(gameos_manager
   ScePaf_stub_weak
   SceSysmodule_stub
   SceLibKernel_stub
+  SceKernelModulemgr_stub
   SceIofilemgr_stub
   SceKernelThreadMgr_stub
   SceProcessmgr_stub
@@ -164,57 +155,66 @@ vita_create_self(eboot.bin gameos_manager
   REL_OPTIMIZE
 )
 
-# Multi-eboot VPK: eboot.bin (GameOS Manager) + memtest.self (Memory Test)
+set(VPK_FW_FILES "")
+foreach(FW 360 365)
+  set(P "${GAMEOS_BUILD_DIR}/patched_${FW}")
+  set(D "data/fw${FW}")
+  list(APPEND VPK_FW_FILES
+    FILE ${P}/nsbl.bin                                      ${D}/nsbl.bin
+    FILE ${P}/nsbl_net.bin                                  ${D}/nsbl_net.bin
+    FILE ${P}/boot_bundle.bin                               ${D}/boot_bundle.bin
+    FILE ${P}/boot_bundle_venezia.bin                       ${D}/boot_bundle_venezia.bin
+    FILE ${P}/boot_bundle_net.bin                           ${D}/boot_bundle_net.bin
+    FILE ${P}/boot_bundle_venezia_net.bin                   ${D}/boot_bundle_venezia_net.bin
+    FILE ${P}/appmgr.skprx                                  ${D}/appmgr.skprx
+    FILE ${GAMEOS_BUILD_DIR}/kernel/supervisor_${FW}/gameos.skprx ${D}/gameos.skprx
+    FILE ${GAMEOS_BUILD_DIR}/kernel/stubs_${FW}/gameos_stubs.skprx ${D}/gameos_stubs.skprx
+    FILE ${P}/kd/clockgen.skprx                             ${D}/kd/clockgen.skprx
+    FILE ${P}/kd/idstorage.skprx                            ${D}/kd/idstorage.skprx
+    FILE ${P}/kd/ctrl.skprx                                 ${D}/kd/ctrl.skprx
+    FILE ${P}/kd/touch.skprx                                ${D}/kd/touch.skprx
+    FILE ${P}/kd/motion.skprx                               ${D}/kd/motion.skprx
+    FILE ${P}/kd/codec_cx.skprx                             ${D}/kd/codec_cx.skprx
+    FILE ${P}/kd/codec.skprx                                ${D}/kd/codec.skprx
+    FILE ${P}/kd/audio.skprx                                ${D}/kd/audio.skprx
+    FILE ${P}/kd/hpremote.skprx                             ${D}/kd/hpremote.skprx
+    FILE ${P}/kd/power.skprx                                ${D}/kd/power.skprx
+    FILE ${P}/kd/post_ss_mgr.skprx                          ${D}/kd/post_ss_mgr.skprx
+    FILE ${P}/kd/regmgr.skprx                               ${D}/kd/regmgr.skprx
+    FILE ${P}/kd/vnz_wrapper.skprx                          ${D}/kd/vnz_wrapper.skprx
+    FILE ${P}/kd/error.skprx                                ${D}/kd/error.skprx
+    FILE ${P}/kd/npdrm.skprx                                ${D}/kd/npdrm.skprx
+    FILE ${P}/kd/ulobjmgr.skprx                             ${D}/kd/ulobjmgr.skprx
+    FILE ${P}/kd/avcodec.skprx                              ${D}/kd/avcodec.skprx
+    FILE ${P}/kd/ngs.skprx                                  ${D}/kd/ngs.skprx
+    FILE ${P}/kd/gpu_es4.skprx                              ${D}/kd/gpu_es4.skprx
+    FILE ${P}/kd/gpuinit_es4.skprx                          ${D}/kd/gpuinit_es4.skprx
+    FILE ${P}/kd/av_config.skprx                            ${D}/kd/av_config.skprx
+    FILE ${P}/kd/fios2.skprx                                ${D}/kd/fios2.skprx
+    FILE ${P}/kd/pfsmgr.skprx                               ${D}/kd/pfsmgr.skprx
+    FILE ${P}/kd/net_ps.skprx                               ${D}/kd/net_ps.skprx
+    FILE ${P}/kd/sysmodule.skprx                            ${D}/kd/sysmodule.skprx
+    FILE ${P}/kd/sysmodule_net.skprx                        ${D}/kd/sysmodule_net.skprx
+    FILE ${P}/kd/vshbridge.skprx                            ${D}/kd/vshbridge.skprx
+    FILE ${P}/us/libnetctl.suprx                            ${D}/us/libnetctl.suprx
+    FILE ${P}/us/libshellsvc.suprx                          ${D}/us/libshellsvc.suprx
+  )
+endforeach()
+
+# Multi-eboot VPK: eboot.bin (GameOS Manager) + memtest.self + 3.60 & 3.65 payloads
 vita_create_vpk(GameOS.vpk ${VITA_TITLEID} eboot.bin
   VERSION ${VITA_VERSION}
   NAME ${VITA_APP_NAME}
-  FILE ${GAMEOS_BUILD_DIR}/apps/memtest/memtest.self         memtest.self
-  FILE ${OUT_RES_DIR}/gameos_plugin.rco                      gameos_plugin.rco
-  FILE ${OUT_RES_DIR}/livearea/icon0.png                     sce_sys/icon0.png
-  FILE ${OUT_RES_DIR}/livearea/bg0.png                       sce_sys/livearea/contents/bg0.png
-  FILE ${OUT_RES_DIR}/livearea/default_gate.png              sce_sys/livearea/contents/default_gate.png
-  FILE ${OUT_RES_DIR}/livearea/template.xml                  sce_sys/livearea/contents/template.xml
-  FILE ${CMAKE_CURRENT_BINARY_DIR}/sync_stamp.txt            data/sync_stamp.txt
-  FILE ${GAMEOS_BUILD_DIR}/boot/loader/gameos_loader.skprx          data/gameos_loader.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/nsbl.bin                         data/nsbl.bin
-  FILE ${GAMEOS_BUILD_DIR}/patched/nsbl_net.bin                     data/nsbl_net.bin
-  FILE ${GAMEOS_BUILD_DIR}/patched/boot_bundle.bin                  data/boot_bundle.bin
-  FILE ${GAMEOS_BUILD_DIR}/patched/boot_bundle_venezia.bin          data/boot_bundle_venezia.bin
-  FILE ${GAMEOS_BUILD_DIR}/patched/boot_bundle_net.bin              data/boot_bundle_net.bin
-  FILE ${GAMEOS_BUILD_DIR}/patched/boot_bundle_venezia_net.bin      data/boot_bundle_venezia_net.bin
-  FILE ${GAMEOS_BUILD_DIR}/patched/appmgr.skprx                     data/appmgr.skprx
-  FILE ${GAMEOS_BUILD_DIR}/kernel/supervisor/gameos.skprx           data/gameos.skprx
-  FILE ${GAMEOS_BUILD_DIR}/kernel/stubs/gameos_stubs.skprx          data/gameos_stubs.skprx
-  FILE ${GAMEOS_ROOT}/config/psp2config.txt                         data/psp2config.txt
-  FILE ${GAMEOS_ROOT}/config/psp2cfg_n.txt                          data/psp2cfg_n.txt
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/clockgen.skprx                data/kd/clockgen.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/idstorage.skprx               data/kd/idstorage.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/ctrl.skprx                    data/kd/ctrl.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/touch.skprx                   data/kd/touch.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/motion.skprx                  data/kd/motion.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/codec_cx.skprx                data/kd/codec_cx.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/codec.skprx                   data/kd/codec.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/audio.skprx                   data/kd/audio.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/hpremote.skprx                data/kd/hpremote.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/power.skprx                   data/kd/power.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/post_ss_mgr.skprx             data/kd/post_ss_mgr.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/regmgr.skprx                  data/kd/regmgr.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/vnz_wrapper.skprx             data/kd/vnz_wrapper.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/error.skprx                   data/kd/error.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/npdrm.skprx                   data/kd/npdrm.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/ulobjmgr.skprx                data/kd/ulobjmgr.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/avcodec.skprx                 data/kd/avcodec.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/ngs.skprx                     data/kd/ngs.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/gpu_es4.skprx                 data/kd/gpu_es4.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/gpuinit_es4.skprx             data/kd/gpuinit_es4.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/av_config.skprx               data/kd/av_config.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/fios2.skprx                   data/kd/fios2.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/pfsmgr.skprx                  data/kd/pfsmgr.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/net_ps.skprx                  data/kd/net_ps.skprx
-  FILE ${GAMEOS_BUILD_DIR}/kernel/net_ps_stub/net_ps_stub.skprx     data/kd/net_ps_stub.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/sysmodule.skprx               data/kd/sysmodule.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/sysmodule_net.skprx           data/kd/sysmodule_net.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/kd/vshbridge.skprx               data/kd/vshbridge.skprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/us/libnetctl.suprx               data/us/libnetctl.suprx
-  FILE ${GAMEOS_BUILD_DIR}/patched/us/libshellsvc.suprx             data/us/libshellsvc.suprx
+  FILE ${GAMEOS_BUILD_DIR}/apps/memtest/memtest.self              memtest.self
+  FILE ${OUT_RES_DIR}/gameos_plugin.rco                           gameos_plugin.rco
+  FILE ${OUT_RES_DIR}/livearea/icon0.png                          sce_sys/icon0.png
+  FILE ${OUT_RES_DIR}/livearea/bg0.png                            sce_sys/livearea/contents/bg0.png
+  FILE ${OUT_RES_DIR}/livearea/default_gate.png                   sce_sys/livearea/contents/default_gate.png
+  FILE ${OUT_RES_DIR}/livearea/template.xml                       sce_sys/livearea/contents/template.xml
+  FILE ${CMAKE_CURRENT_BINARY_DIR}/sync_stamp.txt                 data/sync_stamp.txt
+  FILE ${GAMEOS_BUILD_DIR}/boot/loader/gameos_loader.skprx        data/gameos_loader.skprx
+  FILE ${GAMEOS_ROOT}/config/psp2config.txt                       data/psp2config.txt
+  FILE ${GAMEOS_ROOT}/config/psp2cfg_n.txt                        data/psp2cfg_n.txt
+  FILE ${GAMEOS_BUILD_DIR}/kernel/net_ps_stub/net_ps_stub.skprx   data/kd/net_ps_stub.skprx
+  ${VPK_FW_FILES}
 )

@@ -1,6 +1,6 @@
 # Developing Homebrew for GameOS
 
-This guide covers how to build PS Vita homebrew that integrates with GameOS, takes full advantage of its memory and GPU environment, and remains compatible with stock 3.65 Enso.
+This guide covers how to build PS Vita homebrew that integrates with GameOS, takes full advantage of its memory and GPU environment, and remains compatible with stock 3.60 and 3.65 Enso.
 
 For low-level kernel and patch internals, see [ARCHITECTURE.md](ARCHITECTURE.md). For the full SDK symbol and ABI reference, see [sdk/README.md](../sdk/README.md).
 
@@ -13,7 +13,7 @@ When your application runs inside GameOS, the kernel has warm-rebooted into a st
 - **More RAM and linear VRAM:** Up to **482 MiB** of contiguous `USER_RW` Main RAM (vs. 256–365 MiB on stock) and **128 MiB** of contiguous, linearly mapped `USER_CDRAM_RW` (`0x60000000..0x67FFFFFF`, vs. 112 MiB split on stock).
 - **Locked maximum clocks:** Clocks are fixed from boot at **ARM 500 (494) MHz, BUS 222 MHz, GPU 222 MHz, GPU XBAR 166 MHz**, and remain locked across process creation without needing `scePowerSet*ClockFrequency()` calls.
 - **No `SceShell` or `SceCommonDialog`:** System dialogs (`SceMsgDialog`, `SceImeDialog`, `SceSaveDataDialog`, etc.) are not available inside GameOS. Any stock-OS dialogs must be shown **before** booting into GameOS.
-- **No sleep / standby mode:** Pressing `POWER`, `PS + START`, or exiting via `sceKernelExitProcess()` cleanly cold-resets the console back to stock 3.65 Enso.
+- **No sleep / standby mode:** Pressing `POWER`, `PS + START`, or exiting via `sceKernelExitProcess()` cleanly cold-resets the console back to stock Enso.
 - **Isolated `taiHEN`:** GameOS runs its own plugin config at `ur0:gameos/tai.txt` (automatically inheriting `kubridge.skprx`, `fd_fix.skprx`, and `CapUnlocker.skprx` if present in `ur0:tai/`).
 
 ---

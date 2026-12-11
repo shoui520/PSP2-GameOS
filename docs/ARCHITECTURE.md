@@ -2,15 +2,15 @@
 
 ## 1. Architecture Summary
 
-GameOS is a volatile second-stage re-bootstrap of the 3.650.011-CEX (`0x03650011`) PSP2 Kernel into a single-application execution environment with profile-selectable physical memory layouts, linear CDRAM virtual addressing, and locked maximum hardware clocks (`500 / 222 / 222 / 166 MHz`).
+GameOS is a volatile second-stage re-bootstrap of the `3.60-CEX` (`0x03600000`) or `3.650.011-CEX` (`0x03650011`) PSP2 Kernel into a single-application execution environment with profile-selectable physical memory layouts, linear CDRAM virtual addressing, and locked maximum hardware clocks (`500 / 222 / 222 / 166 MHz`).
 
-- **Target platform:** PSP2 (`vita` / `dolce`), firmware 3.650.011-CEX (`0x03650011`).
-- **On-disk footprint:** `ur0:gameos/` (profile-specific patched `NSKBL` binaries, boot bundles, kernel/user modules, boot configurations, isolated `taiHEN`) and `ur0:tai/gameos_loader.skprx`. `os0:` and the eMMC MBR are unmodified.
-- **Session lifecycle:** Entry occurs via SKBL warm-reset resume; termination occurs via `scePowerRequestColdReset()`, returning the system to stock 3.650.011-CEX Enso.
+- **Target platform:** PSP2 (`vita` / `dolce`), firmware `3.60-CEX` (`0x03600000`) and `3.650.011-CEX` (`0x03650011`).
+- **On-disk footprint:** `ur0:gameos/` (firmware-matched patched `NSKBL` binaries, boot bundles, kernel/user modules, boot configurations, `.fw_target` marker, isolated `taiHEN`) and universal `ur0:tai/gameos_loader.skprx`. `os0:` and the eMMC MBR are unmodified.
+- **Session lifecycle:** Entry occurs via SKBL warm-reset resume; termination occurs via `scePowerRequestColdReset()`, returning the system to stock Enso.
 
 ```text
-Stock 3.65 Enso
-  └─ gameos_loader.skprx (syscall gameosLoaderBoot)
+Stock 3.60 / 3.65 Enso
+  └─ gameos_loader.skprx (syscall gameosLoaderBoot; verifies ur0:gameos/.fw_target vs host FW)
        ├─ Stage 1 MiB PhyCont buffer (trampoline, L1 table, PowerMonitorState, SceKblParam, nsbl*.bin, boot_bundle*.bin)
        ├─ Hook SceSysconForDriver_E26488B9 (scratchpad 0x0C -> stage_pa + 0x8000)
        └─ ScePowerForDriver_2875994B() (soft reset)
@@ -87,7 +87,7 @@ SKBL enters `boot/trampoline/trampoline.S` (`_start`) on all four Cortex-A9 core
 
 ### 2.5 NSKBL Hooks & RAM Overlay
 
-`boot_bundle.bin` is placed at physical `0x51200000`, above NSKBL `_end` (`0x511C789C`) within NSKBL's 16 MiB 1:1 RWX window (`0x51000000..0x51FFFFFF`):
+`boot_bundle.bin` is placed at physical `0x51200000`, above NSKBL `_end` (`0x511C789C`) within NSKBL's 16 MiB 1:1 RWX window (`0x51000000..0x51FFFFFF`). `nsbl_hooks.c` is compiled per firmware target (`nsbl_hooks_360.bin` / `nsbl_hooks_365.bin`) with firmware-specific `KblReadSectors` (`0x5101C5C8` on 3.60, `0x5101C7D0` on 3.65), `io_open` displaced `movw r4` literal (`0x637C` on 3.60, `0x64F4` on 3.65), and authentication continuation targets (`-0x13C` on 3.60):
 
 | Physical Range | Contents |
 | --- | --- |
@@ -166,9 +166,9 @@ Networking profiles add `+2 MiB` to `ScePhyMemPartKD` (`26 MiB`) to accommodate 
 
 #### Shell Partition Aliasing
 
-`CreateDefaultBudget()` in `SceProcessmgr` initializes three fixed system budgets: `SceProcessmgrKernelBudget` (`0x10059`), `SceProcessmgrShellBudget` (`0x1005B`), and `SceProcessmgrFullGameBudget` (`0x1005D`). Because kernel callers dereference `g_shellPart` and `g_shellCdramPart` as valid `PhyMemPart` objects:
-- `cave_alias_shell` (`processmgr_cave.S +0x04`, invoked from `0x810081D8`) assigns `g_shellPart = g_gameCDialogPart` (`seg1` `[r7] = [r7 + 0x24]`).
-- `0x8100826E` skips `CreateDefaultPhyMemPart("ScePhyMemPartShellCdram", ...)`, `0x810082A2` extends `ScePhyMemPartGameCdram` to `0x8000000` (128 MiB), and `cave_alias_cdram` (`processmgr_cave.S +0x00`, invoked from `0x810082AE`) assigns `g_shellCdramPart = g_gameCdramPart`.
+`CreateDefaultBudget()` in `SceProcessmgr` initializes three fixed system budgets: `SceProcessmgrKernelBudget`, `SceProcessmgrShellBudget`, and `SceProcessmgrFullGameBudget` (resolved dynamically at runtime across UIDs `0x10040..0x1009F` by partition signature; `0x10059` / `0x1005B` / `0x1005D` on 3.65-CEX). Because kernel callers dereference `g_shellPart` and `g_shellCdramPart` as valid `PhyMemPart` objects:
+- `cave_alias_shell` (`processmgr_cave.S +0x04`, invoked from `0x810081D8` on 3.65 / `0x810082BC` on 3.60) assigns `g_shellPart = g_gameCDialogPart` (`seg1` `[r7] = [r7 + 0x24]` on 3.65; `[r7] = [r7 + 0x20]` on 3.60, parameterized via `GAME_CDIALOG_PART_OFF`).
+- `0x8100826E` (3.65) / `0x81008352` (3.60) skips `CreateDefaultPhyMemPart("ScePhyMemPartShellCdram", ...)`, `0x810082A2` / `0x81008386` extends `ScePhyMemPartGameCdram` to `0x8000000` (128 MiB), and `cave_alias_cdram` (`processmgr_cave.S +0x00`, invoked from `0x810082AE` / `0x81008392`) assigns `g_shellCdramPart = g_gameCdramPart`.
 
 ### 3.2 Linear CDRAM Mapping
 
@@ -216,15 +216,15 @@ No `SceGpuEs4` binary patches are required: once `SceSysmem` delivers 4 MiB / 16
 
 ### 4.1 Build-Time Verification & Cave Injection
 
-`tools/patch_365.py` transforms unmodified 3.650.011-CEX ELFs from `$FW_DIR` and packs uncompressed fSELFs via `mkfself.py --like <stock.skprx|stock.suprx> --no-compress`:
-1. **Byte verification (`patch_bytes_checked`):** Compares every target slice against expected 3.650.011-CEX bytes before overwriting.
+`tools/patch_365.py` accepts `FW_VER=360|365`, resolves both `agent/fw` (`elf/os0/kd/`, `slb2/dec/`) and `sceutils` (`fs_dec/os0/kd/`, `bootimage/`, `SLB2_dec/`) firmware dump layouts, transforms unmodified stock ELFs from `$FW_DIR`, and packs uncompressed fSELFs via `mkfself.py --like <stock.skprx|stock.suprx> --no-compress` into `build/patched_360/` and `build/patched_365/`:
+1. **Byte verification (`patch_bytes_checked`):** Compares every target slice against expected firmware bytes before overwriting.
 2. **Relocation collision check (`decode_sce_reloc_offsets` / `check_no_reloc_overlap`):** Decodes all compressed `PT_SCE_RELA` (`p_type == 0x60000000`, forms `0..9`) records and asserts zero overlap between patched ranges and any 4-byte relocation entry in segment 0.
 3. **Segment-0 cave appending (`append_seg0_cave`):** Links position-independent Thumb-2 caves (`sysmem_cave.S`, `authmgr_cave.S`, `sdif_cave.S`, `processmgr_cave.S`, `power_cave.S`, `net_ps_cave.S`, `sysmodule_net_cave.S`, `libnetctl_cave.S`) into the virtual alignment gap between `PT_LOAD[0]` end and `PT_LOAD[1]` start, updates `PT_LOAD[0]` `p_filesz`/`p_memsz`, and shifts subsequent program header file offsets by 64-byte-aligned deltas.
 4. **Relocation injection (`append_sce_relocs_form0`):** Appends 12-byte `form=0` `R_ARM_ABS32` (`type1 = 2`) records to `PT_SCE_RELA`, adjusts subsequent segment file offsets, and re-decodes the full `PT_SCE_RELA` stream to verify ASLR pointers embedded inside caves (used for `SceLibNetCtl`).
 
-`tools/check_nids_365.py` parses `SceModuleExports` from `$FW_DIR/elf/os0/kd/*.elf` and audits every `(libnid, nid)` import in all built kernel and user binaries.
+`tools/check_nids_365.py` parses `SceModuleExports` from both 3.60-CEX and 3.65-CEX kernel ELFs and audits every `(libnid, nid)` import in all firmware-targeted kernel binaries (`stubs_360`/`stubs_365`, `supervisor_360`/`supervisor_365`) and universal binaries (`gameos_loader.skprx`, `net_ps_stub.skprx`).
 
-### 4.2 Patch Table
+### 4.2 Patch Table (`3.650.011-CEX` Reference)
 
 | Module | Address(es) | Modification |
 | --- | --- | --- |
@@ -249,6 +249,24 @@ No `SceGpuEs4` binary patches are required: once `SceSysmem` delivers 4 MiB / 16
 | `SceNetPs` *(Networking profiles)* | `0x81010AC0`, `0x8101B716` + cave `0x8102DED0` (`net_ps_cave.S`) | Hooks the tail of `loopattach()` (`0x81010AC0`), runs `if_alloc_sadl()`, marks `loif->if_flags |= IFF_UP`, and calls `in_control_internal(SIOCAIFADDR, &ifra, loif, sp)` (`0x8101A438`) with `127.0.0.1 / 255.0.0.0`, bringing up `lo0` and its loopback route at kernel boot without `SceShell` or `SceWlanBt`. At `0x8101B716` in `in_pcbbind()`, replaces `bl sceNetPsIsDevelopmentMode` (`0x8102A1B8`) with `b.n 0x8101B72C; nop`, bypassing the CEX `EACCES` rejection on reserved port ranges (`< 1024`, `9293..9308`, `40000..65535`). |
 | `SceSysmodule` *(all profiles)* | `0x8100003E`, `0x81002066` + cave `0x81002D80` (`sysmodule_net_cave.S`) | Clears `SYSMODULE_LIB_SHARED` (`0x11 → 0x01`) on `s_libs[SCE_SYSMODULE_NETCTL]` and hooks `sysmoduleLoadLib()`'s path copy (`0x8100003E`) to redirect `"libnetctl.suprx"` to `"ur0:gameos/us/libnetctl.suprx"`. |
 | `SceLibNetCtl` *(all profiles)* | 95 `blx` call sites + cave `0x8100C3B0` (`libnetctl_cave.S`) + 2 `PT_SCE_RELA` `form=0` relocs | Redirects all 74 `SceShellSvc_B31E7F1C` calls through `cave_get_svc` (unconditionally returning an ASLR-relocated offline `g_offline_svc` object whose `vtable[5]` dispatches `offline_request`) and stubs all 21 `SceShellSvc` event calls (`1FAB9A1E`, `7CBF442B`, `D943CE15`, `FB03FBC9`) to return `0`. `offline_request` returns `0` for `Init` (`0x20000`), `Term` (`0x20001`), `InetGetState` (`0x2000D` → `DISCONNECTED`), and `AdhocGetState` (`0x2000E` → `DISCONNECTED`), and `SCE_NET_CTL_ERROR_NOT_AVAIL` (`0x8041210A`) for Wi-Fi-dependent commands. |
+
+### 4.3 `3.60-CEX` Patch Deltas
+
+Nine patched modules (`SceSdif`, `SceSdstor`, `ScePower`, `SceAVConfig`, `SceSysmodule`, `SceShellSvc`, `SceLibNetCtl`) plus `SceGpuEs4` and `SceSyscon` share identical executable code and segment layouts between `3.60-CEX` and `3.650.011-CEX` (differing solely in their 4-byte `SceModuleInfo.fingerprint` and 1-byte SDK version). The remaining eight binaries use per-firmware address tables in `tools/patch_365.py` (`FW_CONFIGS["360"]`):
+
+| Module | `3.60-CEX` Delta |
+| --- | --- |
+| `NSKBL` | `KblReadSectors` at `0x5101C5C8`; `io_open` displaced literal `0x637C`; authentication hooks at `0x51016D68` / `0x51016E58` / `0x51016E94` (`-0x13C`); KD partition immediates at `0x5100E596` / `0x5100E71E` / `0x5100E722` (`+0x1560`). |
+| `SceSysmem` | Cave at `0x8102F380`; `va_fn` `0x8100F6F4`, `phy_fn` `0x81012E5C`, `cdram_fn` `0x81013D30`; CDRAM translation sites `+0x3F88`; buddy refill `0x810131BA`; `s_userPartitions[]` `Uncache`/`CDialogNC` at `0x810289C8`/`0x81028A08` (`-0x80`). |
+| `SceSblACMgr` | `fatfsUserPermissions[6..7]` at `0x810027FC..0x81002803` (`-0x50`). |
+| `SceSblAuthMgr` | `memset`/`memcpy` ARM import stubs at `0x81000E5C`/`0x81000E6C` (`-0x04`); `setup_seg` hook at identical VA (`0x81000972`) with adjusted branch immediate. |
+| `SceSysStateMgr` | Config path strings at `0x810023D8` (`dolce`) and `0x810023F3` (`vita`, `+0x18`). |
+| `SceProcessmgr` | Cave at `0x8100C1A0`; budget initialization sites shifted `+0xE4`; `g_gameCDialogPart - g_shellPart = +0x20` (`0x8100EF8C - 0x8100EF6C`, vs `+0x24` on `3.65-CEX`). |
+| `SceKernelModulemgr` | `g_preloadModules[8]` path at `0x8100D434` (`-0xB0`), flags at `0x8100CED4` (`-0x1D0`). |
+| `SceAppMgr` | `appmgrIsValidTitleId` at `0x81017F90..0x81017FE3`; FIOS2 overlay skip at `0x810230D2 → 0x810230BC`. `APPMGR_ERROR_NON_PFS_UX0` (`0x8080004C`) does not exist in `3.60-CEX` (omitted). |
+| `SceNetPs` | Cave at `0x8102DB70`; `if_alloc_sadl` `0x8100EA90`, `in_control` `0x8101A0C8`, `loopattach` tail `0x8101076C`, `in_pcbbind` `0x8101B3A6 → 0x8101B3BC`. |
+| `SceIofilemgr` *(runtime)* | `seg0` mount-descriptor offsets `0x1D594` (`ux0:` removable), `0x1D740` (`ux0:` internal), `0x1D924` (`uma0:`) selected via `GAMEOS_BUILD_FW_360` in `include/gameos_365_api.h`. |
+| `*ForKernel` NIDs | `include/stubs_360.yml` binds `3.60-CEX` randomized kernel NIDs (`SceModulemgrForKernel` `0xC445FA63`: `0x97CF7B4E` / `0xD269F915`; `SceSysmemForKernel` `0x63A519E5`: `0x2F6F9C2C` / `0xF4FA0575`). All `*ForDriver` and user syscall NIDs are invariant across `3.60-CEX` and `3.65-CEX`. |
 
 ---
 
@@ -310,7 +328,7 @@ During installation, `apps/manager/payload_sync.cpp` clones `ur0:tai/taihen.skpr
 `setup_sd2vita_storage()` in `kernel/supervisor/gameos.c` mounts SD2Vita as `ux0:` and the Sony Memory Card as `uma0:` directly through `SceIofilemgr`:
 1. Polls up to 5 seconds for `sdstor0:gcd-pp-act-a` or `sdstor0:gcd-lp-act-entire` (falling back to stock `ux0:` if absent).
 2. Resolves `SceIofilemgr` `seg0` and `seg1` via `sceKernelGetModuleList` and `sceKernelGetModuleInfo`.
-3. Scans `seg1` for `GameosMountPoint` structures (`sizeof == 0x38`, `fsType == 1`, `param.misc == mountData`) matching stock `seg0` descriptor offsets `0x1D6EC` (`ux0:` removable), `0x1D898` (`ux0:` internal), and `0x1DA7C` (`uma0:`).
+3. Scans `seg1` for `GameosMountPoint` structures (`sizeof == 0x38`, `fsType == 1`, `param.misc == mountData`) matching stock `seg0` descriptor offsets `0x1D594` / `0x1D740` / `0x1D924` (`3.60-CEX`) or `0x1D6EC` / `0x1D898` / `0x1DA7C` (`3.65-CEX`).
 4. Unmounts `0x800`, repoints `mp_ux0->mountData` and `mp_ux0->param.misc` to resident `.data` `GameosVfsMountData` descriptors (`gcd-pp-act-a`, fallback `gcd-lp-act-entire`), mounts `0x800`, and mounts `sdstor0:xmc-lp-ign-userext` at `0xF00` (`uma0:`) if present.
 
 ### 6.2 RTC, Audio & Power Policy
@@ -344,10 +362,14 @@ During installation, `apps/manager/payload_sync.cpp` clones `ur0:tai/taihen.skpr
 
 ### 7.1 GameOS Manager
 
-`apps/manager/` (`GMOS00000`) runs under stock 3.65 Enso using `SCE_SYSMODULE_INTERNAL_PAF` and `SCE_SYSMODULE_INTERNAL_COMMON_GUI_DIALOG` (`0x8000000C`):
+`apps/manager/` (`GMOS00000`) runs under stock `3.60` or `3.65` Enso using `SCE_SYSMODULE_INTERNAL_PAF` and `SCE_SYSMODULE_INTERNAL_COMMON_GUI_DIALOG` (`0x8000000C`):
+- **Unspoofable real-firmware detection (`payload_sync.cpp`, `gameos_loader.c`):** Bypasses HENkaku version spoofing (e.g. 3.73/3.74) via a three-layer probe chain (`gameos_detect_real_fw()`):
+  1. **Kernel syscall (`GameosLoader::gameosLoaderGetRealFwVersion`, `0x0C0EE181`):** Inspects live `SceSysmem` `tai_module_info_t.module_nid` (`0x3380B323` = `3.60-CEX`, `0x4DC73B57` = `3.65-CEX`, `0x508C7182` = `3.68-CEX`, `0xDCF937EF` = `3.74-CEX`) with fallback to `SceKblParam->current_fw_version` (`ksceKernelSysrootGetKblParam() + 0x04`, populated by `second_loader`).
+  2. **In-process `SceLibKernel` fingerprint:** Enumerates loaded modules via `sceKernelGetModuleList()`/`sceKernelGetModuleInfo()` and reads `SceLibKernel` `seg0` `SceModuleInfo.fingerprint` (`0xF9C9C52F` = `3.60-CEX`, `0x016A1B6F` = `3.65-CEX`, `0x89253458` = `3.68-CEX`, `0xC1D3CF03` = `3.74-CEX`).
+  3. **On-flash signed SELF `SceAppInfo.version`:** Reads plaintext `SceAppInfo` (`+0x38` → `+0x10`, `(app_ver >> 16) & 0xFFFF0000`) from `vs0:sys/external/libshellsvc.suprx` (with `os0:us/libkernel.suprx` and `os0:kd/sysmem.skprx` fallbacks).
 - **Weak syscall detection:** `is_loader_stub_linked()` reads the first ARM instruction at `(uintptr_t)gameosLoaderGetStatus & ~1` and tests `(insn & 0xFFF0F000) == 0xE300C000` (`MOVW r12, #imm`), distinguishing a resolved kernel syscall from an unresolved weak stub.
 - **Native PAF page transitions:** Page pushes invoke `Plugin::PageOpen` with `TransitionType_SlideFromRight` (`450 ms`, `FUNC_EXPO_OUT_29`, `fade = false`) paired with `prev->Hide(paf::common::transition::Type_SlideFromLeft1)`; page pops invoke `Plugin::PageClose` with `TransitionType_SlideFromRight` paired with `parent->Show(paf::common::transition::Type_SlideFromLeft1)`. Root entry uses `TransitionType_Fadein1` (`220 ms`). A `460 ms` transition cooldown and `Plugin::PageRoot()` residency check prevent re-entrant overlap.
-- **Profile selection & payload sync (`payload_sync.cpp`):** Syncs all 41 payload files (both `nsbl*.bin` images, all four `boot_bundle*.bin` images, `psp2config.txt`, `psp2cfg_n.txt`, `kd/{power,net_ps,net_ps_stub,sysmodule_net}.skprx`, `us/{libnetctl,libshellsvc}.suprx`, and stock drivers) to `ur0:gameos/`. Selecting **Profile** in **Start GameOS** opens Sony's native `common_resource.rco` `PopupListView` Style 1 right-side glass selection sheet (`0x84C1CAF8`, `Type_SlideFromRight1`, modal capture via `ScePafWidget_42C5A4D4` with Circle/outside-tap cancel via `0x00020019`, and native checkmark `0x3E7E52E9` on the active profile) to choose between `Default`, `Venezia`, `Networking`, and `Venezia + Networking` before launching **Memory Test** or any installed application.
+- **Dual-firmware payload packaging & safety interlock (`payload_sync.cpp`):** `GameOS.vpk` bundles 38 firmware-specific files under `data/fw360/` and 38 under `data/fw365/`, plus shared `data/{gameos_loader.skprx,psp2config.txt,psp2cfg_n.txt,kd/net_ps_stub.skprx,sync_stamp.txt}`. Installation selects `fw360/` or `fw365/` strictly from the unspoofed real firmware, refuses unsupported firmware versions, and records `"3.60\n"` or `"3.65\n"` in `ur0:gameos/.fw_target`. Both `gameos_loader.skprx` (`gameosLoaderCheckProfile()`, `stage_boot_payload()`) and `GameOS.vpk` enforce `.fw_target == host_fw` prior to warm reset, preventing cross-firmware kernel boot. Selecting **Profile** in **Start GameOS** opens Sony's native `common_resource.rco` `PopupListView` Style 1 right-side glass selection sheet (`0x84C1CAF8`, `Type_SlideFromRight1`, modal capture via `ScePafWidget_42C5A4D4` with Circle/outside-tap cancel via `0x00020019`, and native checkmark `0x3E7E52E9` on the active profile) to choose between `Default`, `Venezia`, `Networking`, and `Venezia + Networking` before launching **Memory Test** or any installed application.
 - **Visibility-prioritized lazy app list (`app_scanner.cpp`, `launcher_ui.cpp`):** Background worker `app_lazy_worker_thread` scans `ux0:app/` (`gameos_enumerate_app_dirs()`), excluding `PspEmu`/PS1 titles and retail PFS titles (`ux0:app/<TITLEID>/sce_pfs`) before populating `ListView` without blocking the UI thread. Atomic per-entry state transitions (`META_PENDING → META_LOADING → META_READY`) resolve `param.sfo` (`gameos_resolve_app_meta()`) for live visible cells first, decode `icon0.png` surfaces only for live visible cells, and resolve offscreen metadata gently in the background. The main UI thread binds ready surfaces and enforces a bounded LRU cache (`ICON_CACHE_MAX = 24`) by evicting the oldest offscreen `graph::Surface` handles.
 - **Persistent developer notice overlay:** Mirrors `3.650.011-TOOL` `SceShell`'s DevKit expiration overlay (`page_dev_notice` opened at `overwrite_draw_priority = 6`, input-deactivated) with a dynamically instantiated `paf::ui::Text` widget (`TextStyleAttribute_Color = (1, 1, 1, 1)`, `TextStyleAttribute_BackColor = (1, 0, 0, 1)`, `TextStyleAttribute_Bold = true`, `TextStyleAttribute_Point = 20.0`, `ADJUST_CONTENT`, `ALIGN_LEFT`, `pos = (-465, -252)`), rendering `"★ DEVELOPER USE ONLY"` above all pages, popups, and dialogs.
 - **Boot handoff:** Writes the target SELF path to `ur0:gameos/boot.cfg`, invokes `paf::Framework::RequestShutdown()`, and calls `gameosLoaderBoot()` with the selected profile's `nsbl_path` and `bundle_path` after `Framework::Run()` returns.
@@ -373,7 +395,7 @@ During installation, `apps/manager/payload_sync.cpp` clones `ur0:tai/taihen.skpr
 
 ## 8. Constraints & Compatibility
 
-- **Firmware pinning:** All VA/file-offset patches, `SceIofilemgr` `seg0` offsets, `SceAVConfig` offsets, `SceGpuEs4` `seg1 + 0x1030` (`processMemoryContexts`) offset, and kernel NIDs target **3.650.011-CEX (`0x03650011`)**.
+- **Firmware pinning:** All VA/file-offset patches, `SceIofilemgr` `seg0` offsets, `SceAVConfig` offsets, `SceGpuEs4` `seg1 + 0x1030` (`processMemoryContexts`) offset, and kernel NIDs target **`3.60-CEX` (`0x03600000`)** and **`3.650.011-CEX` (`0x03650011`)**; `gameos_loader.skprx` rejects any other real host firmware (`GAMEOS_ERR_UNSUPPORTED_FW`) or mismatched `ur0:gameos/.fw_target` (`GAMEOS_ERR_FW_MISMATCH`).
 - **Power management:** Standby is disabled; `POWER` triggers cold reset to stock Enso.
 - **Omitted services:** `SceShell`, `SceCommonDialog`, `SceWlanBt`, `SceBt`, `SceCamera`, `SceAudioIn`, `SceHid`, `SceCompat`, `SceUdcd`, `SceMtpIf`, `SceUsbServ`, and `SceUsbstorVStor` are omitted; their user syscall libraries are stubbed by `GameosStubs` (`SCE_ERROR_ERRNO_ENODEV`) and `SceShellSvc` returns a disconnected `IPMI::ClientImpl` so callers receive clean errors instead of crashing. On non-networking profiles, `GameosNetPsStub` stubs `SceNetPsForSyscalls` with `-SCE_NET_ENETDOWN` so `SceNet`/`SceLibNetCtl` load cleanly offline; applications requiring an active loopback/BSD socket stack (`lo0 = 127.0.0.1`) should boot with `GAMEOS_PROFILE_NETWORK` or `GAMEOS_PROFILE_VENEZIA_NETWORK`. Applications requiring hardware video decode (`SceAvcodec` / Venezia) should boot with `GAMEOS_PROFILE_VENEZIA` or `GAMEOS_PROFILE_VENEZIA_NETWORK`.
 - **Application allocators:**

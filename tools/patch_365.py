@@ -23,10 +23,14 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FW_VER = os.environ.get("FW_VER", "365")
 FW_DIR = os.environ.get("FW_DIR", "")
 MKFSELF = os.environ.get("MKFSELF", "")
 VITASDK = os.environ.get("VITASDK", "")
 VITASDK_BIN = os.path.join(VITASDK, "bin") if VITASDK else ""
+
+if FW_VER not in ("360", "365"):
+    sys.exit(f"Unsupported FW_VER='{FW_VER}' (expected '360' or '365')")
 
 
 def _find_tool(name):
@@ -46,15 +50,151 @@ LD = _find_tool("arm-vita-eabi-ld")
 OBJCOPY = _find_tool("arm-vita-eabi-objcopy")
 OBJDUMP = _find_tool("arm-vita-eabi-objdump")
 
-OUT_DIR = os.path.join(ROOT, "build", "patched")
+OUT_DIR = os.environ.get("OUT_DIR", os.path.join(ROOT, "build", f"patched_{FW_VER}"))
 CAVES_DIR = os.path.join(ROOT, "tools", "caves")
-NSBL_HOOKS_BIN = os.path.join(ROOT, "build", "nsbl_hooks.bin")
+NSBL_HOOKS_BIN = os.environ.get(
+    "NSBL_HOOKS_BIN",
+    os.path.join(ROOT, "build", f"nsbl_hooks_{FW_VER}.bin"),
+)
 
 GAMEOS_OVERLAY_MAGIC = 0x534F4D47
 GAMEOS_OVERLAY_MAX_FILES = 12
 GAMEOS_MAX_NSBL_SIZE = 0x00030000
 GAMEOS_MAX_BUNDLE_SIZE = 0x000C0000
 HOOKS_PAD_SIZE = 0x4000
+
+
+def fw_path(*candidates):
+    """Resolve a firmware file across both agent/fw and sceutils extraction layouts."""
+    for rel in candidates:
+        p = os.path.join(FW_DIR, rel)
+        if os.path.exists(p):
+            return p
+    raise FileNotFoundError(
+        f"Missing firmware file in {FW_DIR} (tried: {', '.join(candidates)})"
+    )
+
+
+def fw_kd_elf(stem):
+    return fw_path(f"elf/os0/kd/{stem}.elf", f"fs_dec/os0/kd/{stem}.elf")
+
+
+def fw_bootimage_elf(stem):
+    return fw_path(f"elf/os0/kd/bootimage/{stem}.elf", f"bootimage/{stem}.skprx")
+
+
+def fw_vs0_ext_elf(stem):
+    return fw_path(
+        f"elf/vs0/sys/external/{stem}.elf",
+        f"fs_dec/vs0/sys/external/{stem}.elf",
+    )
+
+
+def fw_nsbl_bin():
+    return fw_path("slb2/dec/nsbl.bin", "SLB2_dec/nsbl.bin")
+
+
+FW_CONFIGS = {
+    "365": {
+        "label": "3.65-CEX",
+        "nsbl": {
+            "mmc_call": 0x510010ee, "mmc_orig": "1bf06ffb",
+            "io_open_orig": "30b546f2f444",
+            "auth_hdr": 0x51016ea4, "setup_seg": 0x51016f94, "auth_seg": 0x51016fd0,
+            "kd1": 0x5100d036, "kd2": 0x5100d1be, "kd3": 0x5100d1c2,
+        },
+        "sysmem": {
+            "cave_va": 0x8102f280,
+            "va_fn": 0x8100b76c, "phy_fn": 0x8100dd48, "cdram_fn": 0x8100ec1c,
+            "cdram_pbase_u": 0x8100a806, "cdram_pbase_k": 0x8100a816,
+            "cdram_p2v_k": 0x8100b904, "cdram_p2v_u": 0x8100bafc,
+            "cdram_v2p_k": 0x8100bb90, "cdram_v2p_u": 0x8100bbe6,
+            "va_call": 0x8100bb12, "va_orig": "fff72bfe",
+            "buddy": 0x8100e0a6,
+            "phy_call": 0x8100e0f4, "phy_orig": "fff728fe",
+            "cdram_call": 0x8100b8c2, "cdram_orig": "03f0abf9",
+            "uncache": 0x81028a48, "cdialog": 0x81028a88,
+        },
+        "acmgr": {"tbl_base": 0x81002834, "slot6": 0x8100284c},
+        "authmgr": {
+            "memset": 0x81000e60, "memcpy": 0x81000e70,
+            "setup_orig": "204600f074ea",
+        },
+        "sysstatemgr": {"dolce": 0x810023c0, "vita": 0x810023db},
+        "processmgr": {
+            "cave_va": 0x8100c190,
+            "shell_part": 0x8100ef64, "cdialog_part": 0x8100ef88,
+            "delta": 0x0,
+        },
+        "modulemgr": {"path": 0x8100d4e4, "flags": 0x8100d0a4},
+        "appmgr": {
+            "sr1": (0x810012d8, "26f0f6ec"),
+            "sr2": (0x810013ce, "26f07cec"),
+            "sr3": (0x8100a2de, "1df0f4ec"),
+            "grow": 0x81001eee, "grow_dst": 0x81001f04,
+            "tid": 0x8101828c, "tid_pass": 0x810182e0, "tid_fail": 0x81018302,
+            "non_pfs": (0x8101f438, "00f02886"),
+            "fios": 0x8101f7bc, "fios_dst": 0x8101f7a6,
+        },
+        "net_ps": {
+            "cave_va": 0x8102ded0,
+            "if_alloc_sadl": 0x8100ede4, "in_control": 0x8101a438,
+            "loop_tail": 0x81010ac0,
+            "pcbbind": 0x8101b716, "pcbbind_orig": "0ef04ffd",
+            "pcbbind_dst": 0x8101b72c,
+        },
+    },
+    "360": {
+        "label": "3.60-CEX",
+        "nsbl": {
+            "mmc_call": 0x510010ee, "mmc_orig": "1bf06bfa",
+            "io_open_orig": "30b546f27c34",
+            "auth_hdr": 0x51016d68, "setup_seg": 0x51016e58, "auth_seg": 0x51016e94,
+            "kd1": 0x5100e596, "kd2": 0x5100e71e, "kd3": 0x5100e722,
+        },
+        "sysmem": {
+            "cave_va": 0x8102f380,
+            "va_fn": 0x8100f6f4, "phy_fn": 0x81012e5c, "cdram_fn": 0x81013d30,
+            "cdram_pbase_u": 0x8100e78e, "cdram_pbase_k": 0x8100e79e,
+            "cdram_p2v_k": 0x8100f88c, "cdram_p2v_u": 0x8100fa84,
+            "cdram_v2p_k": 0x8100fb18, "cdram_v2p_u": 0x8100fb6e,
+            "va_call": 0x8100fa9a, "va_orig": "fff72bfe",
+            "buddy": 0x810131ba,
+            "phy_call": 0x81013208, "phy_orig": "fff728fe",
+            "cdram_call": 0x8100f84a, "cdram_orig": "04f071fa",
+            "uncache": 0x810289c8, "cdialog": 0x81028a08,
+        },
+        "acmgr": {"tbl_base": 0x810027e4, "slot6": 0x810027fc},
+        "authmgr": {
+            "memset": 0x81000e5c, "memcpy": 0x81000e6c,
+            "setup_orig": "204600f072ea",
+        },
+        "sysstatemgr": {"dolce": 0x810023d8, "vita": 0x810023f3},
+        "processmgr": {
+            "cave_va": 0x8100c1a0,
+            "shell_part": 0x8100ef6c, "cdialog_part": 0x8100ef8c,
+            "delta": 0xe4,
+        },
+        "modulemgr": {"path": 0x8100d434, "flags": 0x8100ced4},
+        "appmgr": {
+            "sr1": (0x810012d8, "26f000ed"),
+            "sr2": (0x810013ce, "26f086ec"),
+            "sr3": (0x8100a2de, "1df0feec"),
+            "grow": 0x81001eee, "grow_dst": 0x81001f04,
+            "tid": 0x81017f90, "tid_pass": 0x81017fe4, "tid_fail": 0x81018006,
+            "non_pfs": None,
+            "fios": 0x810230d2, "fios_dst": 0x810230bc,
+        },
+        "net_ps": {
+            "cave_va": 0x8102db70,
+            "if_alloc_sadl": 0x8100ea90, "in_control": 0x8101a0c8,
+            "loop_tail": 0x8101076c,
+            "pcbbind": 0x8101b3a6, "pcbbind_orig": "0ef05dfd",
+            "pcbbind_dst": 0x8101b3bc,
+        },
+    },
+}
+CFG = FW_CONFIGS[FW_VER]
 
 
 def align_up(val, alignment):
@@ -112,11 +252,16 @@ def assemble_thumb(asm_body, base_va, defsyms=None):
         return _link_section(o_path, ".text.patch", "_patch_start", base_va, defsyms, td)
 
 
-def assemble_cave_file(s_path, base_va, defsyms=None):
+def assemble_cave_file(s_path, base_va, defsyms=None, as_defsyms=None):
     """Assemble and link a cave .S file at base_va -> raw bytes, asserting zero external relocs."""
     with tempfile.TemporaryDirectory() as td:
         o_path = os.path.join(td, "cave.o")
-        subprocess.run([AS, "-mcpu=cortex-a9", "-mthumb", s_path, "-o", o_path], check=True)
+        as_cmd = [AS, "-mcpu=cortex-a9", "-mthumb"]
+        if as_defsyms:
+            for k, v in as_defsyms.items():
+                as_cmd += ["--defsym", f"{k}=0x{v:x}"]
+        as_cmd += [s_path, "-o", o_path]
+        subprocess.run(as_cmd, check=True)
         return _link_section(o_path, ".text.cave", "_cave_start", base_va, defsyms, td)
 
 
@@ -342,18 +487,19 @@ def pack_fself(elf_path, out_skprx, like_skprx):
 # 1. nsbl*.bin (24 MiB or 26 MiB KD partition + overlay/fSELF hooks at 0x51200000)
 # ==============================================================================
 def build_nsbl(kd_mb, out_name):
+    c = CFG["nsbl"]
     kd_bytes = kd_mb * 0x100000
-    print(f"\n=== Patching {out_name} (KD = {kd_mb} MiB = {kd_bytes:#x}) ===")
-    src = os.path.join(FW_DIR, "slb2/dec/nsbl.bin")
+    print(f"\n=== Patching {out_name} [{CFG['label']}] (KD = {kd_mb} MiB = {kd_bytes:#x}) ===")
+    src = fw_nsbl_bin()
     raw = bytearray(open(src, "rb").read())
     assert len(raw) == 0x28088, f"Unexpected nsbl.bin size {len(raw):#x}"
 
     base = 0x51000000
     hooks = 0x51200000
     patches = [
-        (0x510010ee, bytes.fromhex("1bf06ffb"),
-         assemble_thumb("bl target", 0x510010ee, {"target": (hooks + 0x00) | 1})),
-        (0x510017d4, bytes.fromhex("30b546f2f444"),
+        (c["mmc_call"], bytes.fromhex(c["mmc_orig"]),
+         assemble_thumb("bl target", c["mmc_call"], {"target": (hooks + 0x00) | 1})),
+        (0x510017d4, bytes.fromhex(c["io_open_orig"]),
          assemble_thumb("b.w target; nop", 0x510017d4, {"target": (hooks + 0x04) | 1})),
         (0x510018a8, bytes.fromhex("08b540f21c53"),
          assemble_thumb("b.w target; nop", 0x510018a8, {"target": (hooks + 0x08) | 1})),
@@ -361,19 +507,16 @@ def build_nsbl(kd_mb, out_name):
          assemble_thumb("b.w target; nop", 0x510018e0, {"target": (hooks + 0x0c) | 1})),
         (0x51001900, bytes.fromhex("10b540f21c54"),
          assemble_thumb("b.w target; nop", 0x51001900, {"target": (hooks + 0x10) | 1})),
-        (0x51016ea4, bytes.fromhex("01282de9f041"),
-         assemble_thumb("b.w target; nop", 0x51016ea4, {"target": (hooks + 0x14) | 1})),
-        (0x51016f94, bytes.fromhex("012838b5"),
-         assemble_thumb("b.w target", 0x51016f94, {"target": (hooks + 0x18) | 1})),
-        (0x51016fd0, bytes.fromhex("01282de9f041"),
-         assemble_thumb("b.w target; nop", 0x51016fd0, {"target": (hooks + 0x1c) | 1})),
+        (c["auth_hdr"], bytes.fromhex("01282de9f041"),
+         assemble_thumb("b.w target; nop", c["auth_hdr"], {"target": (hooks + 0x14) | 1})),
+        (c["setup_seg"], bytes.fromhex("012838b5"),
+         assemble_thumb("b.w target", c["setup_seg"], {"target": (hooks + 0x18) | 1})),
+        (c["auth_seg"], bytes.fromhex("01282de9f041"),
+         assemble_thumb("b.w target; nop", c["auth_seg"], {"target": (hooks + 0x1c) | 1})),
         # Shrink ScePhyMemPartKD from 36/32 MiB -> kd_mb MiB
-        # 5100d036: movhi.w fp, #0x2400000 -> #kd_bytes (inside `it hi`)
-        (0x5100d036, bytes.fromhex("4ff0107b"), assemble_thumb(f"mov.w fp, #{kd_bytes:#x}", 0x5100d036)),
-        # 5100d1be: moveq.w fp, #0x2400000 -> #kd_bytes (inside `ite eq`)
-        (0x5100d1be, bytes.fromhex("4ff0107b"), assemble_thumb(f"mov.w fp, #{kd_bytes:#x}", 0x5100d1be)),
-        # 5100d1c2: movne.w fp, #0x2000000 -> #kd_bytes (inside `ite eq`)
-        (0x5100d1c2, bytes.fromhex("4ff0007b"), assemble_thumb(f"mov.w fp, #{kd_bytes:#x}", 0x5100d1c2)),
+        (c["kd1"], bytes.fromhex("4ff0107b"), assemble_thumb(f"mov.w fp, #{kd_bytes:#x}", c["kd1"])),
+        (c["kd2"], bytes.fromhex("4ff0107b"), assemble_thumb(f"mov.w fp, #{kd_bytes:#x}", c["kd2"])),
+        (c["kd3"], bytes.fromhex("4ff0007b"), assemble_thumb(f"mov.w fp, #{kd_bytes:#x}", c["kd3"])),
     ]
     patch_bytes_checked(raw, 0, base, patches, out_name)
 
@@ -382,8 +525,8 @@ def build_nsbl(kd_mb, out_name):
     open(out_nsbl, "wb").write(raw)
 
     print(f"  -- {out_name} KD size ({kd_mb} MiB = {kd_bytes:#x}) --")
-    print(disasm_thumb(raw[0x5100d032 - base:0x5100d03e - base], 0x5100d032))
-    print(disasm_thumb(raw[0x5100d1ba - base:0x5100d1c8 - base], 0x5100d1ba))
+    print(disasm_thumb(raw[c["kd1"] - 4 - base:c["kd1"] + 8 - base], c["kd1"] - 4))
+    print(disasm_thumb(raw[c["kd2"] - 4 - base:c["kd2"] + 10 - base], c["kd2"] - 4))
     print(f"  -> wrote {out_nsbl} ({len(raw)} bytes)")
 
 
@@ -391,87 +534,83 @@ def build_nsbl(kd_mb, out_name):
 # 1b. sysmem.elf -> sysmem.skprx (Linear 128M CDRAM + 368M Uncache + 4M/16M Align)
 # ==============================================================================
 def build_sysmem():
-    print("\n=== Patching sysmem.elf (Linear CDRAM + 368M UserUncache + 4M/16M Superpages) ===")
-    src = os.path.join(FW_DIR, "elf/os0/kd/sysmem.elf")
+    c = CFG["sysmem"]
+    print(f"\n=== Patching sysmem.elf [{CFG['label']}] (Linear CDRAM + 368M UserUncache + 4M/16M Superpages) ===")
+    src = fw_kd_elf("sysmem")
     buf = bytearray(open(src, "rb").read())
     _, _, phdrs = parse_elf_phdrs(buf)
     relocs = decode_sce_reloc_offsets(buf, phdrs)
     seg0_off, seg0_va = phdrs[0][1], phdrs[0][2]
-    cave_va = 0x8102f280
+    cave_va = c["cave_va"]
 
     cave = assemble_cave_file(
         os.path.join(CAVES_DIR, "sysmem_cave.S"),
         cave_va,
         defsyms={
-            "sysmem_va_alloc_orig":    0x8100b76c | 1,
-            "sysmem_phy1m_alloc_orig": 0x8100dd48 | 1,
-            "sysmem_cdram_alloc_orig": 0x8100ec1c | 1,
+            "sysmem_va_alloc_orig":    c["va_fn"] | 1,
+            "sysmem_phy1m_alloc_orig": c["phy_fn"] | 1,
+            "sysmem_cdram_alloc_orig": c["cdram_fn"] | 1,
         },
     )
 
     code_patches = [
         # MemBlockCdramPbase (user): pa = va - 0x40000000 (va + 0xc0000000)
-        (0x8100a806,
+        (c["cdram_pbase_u"],
          bytes.fromhex("b5f1c24f" "2cbf" "05f13f45" "05f14745"),
-         assemble_thumb("add.w r5, r5, #0xc0000000; nop; nop; nop; nop; nop", 0x8100a806)),
+         assemble_thumb("add.w r5, r5, #0xc0000000; nop; nop; nop; nop; nop", c["cdram_pbase_u"])),
         # MemBlockCdramPbase (kernel): pa = va (0x20000000..0x27FFFFFF)
-        (0x8100a816,
+        (c["cdram_pbase_k"],
          bytes.fromhex("b5f1045f" "2cbf" "05f17f45" "05f1e065"),
-         assemble_thumb("nop; nop; nop; nop; nop; nop; nop", 0x8100a816)),
+         assemble_thumb("nop; nop; nop; nop; nop; nop; nop", c["cdram_pbase_k"])),
         # MemBlockCdramPhyToVir (kernel): va = pa
-        (0x8100b904,
+        (c["cdram_p2v_k"],
          bytes.fromhex("b3f11c5f" "2cbf" "03f17942" "03f18072"),
-         assemble_thumb("mov r2, r3; nop; nop; nop; nop; nop; nop", 0x8100b904)),
+         assemble_thumb("mov r2, r3; nop; nop; nop; nop; nop; nop", c["cdram_p2v_k"])),
         # MemBlockCdramPhyToVir (user): va = pa + 0x40000000 (0x60000000..0x67FFFFFF)
-        (0x8100bafc,
+        (c["cdram_p2v_u"],
          bytes.fromhex("b3f11c5f" "2cbf" "03f16452" "03f18242"),
-         assemble_thumb("add.w r2, r3, #0x40000000; nop; nop; nop; nop; nop", 0x8100bafc)),
+         assemble_thumb("add.w r2, r3, #0x40000000; nop; nop; nop; nop; nop", c["cdram_p2v_u"])),
         # MemBlockCdramVirToPhy (kernel): pa = va (preserve ldr r1, [r4, #40])
-        (0x8100bb90,
+        (c["cdram_v2p_k"],
          bytes.fromhex("b3f1045f" "a16a" "2cbf" "03f17f43" "03f1e063"),
-         assemble_thumb("ldr r1, [r4, #40]; nop; nop; nop; nop; nop; nop; nop", 0x8100bb90)),
+         assemble_thumb("ldr r1, [r4, #40]; nop; nop; nop; nop; nop; nop; nop", c["cdram_v2p_k"])),
         # MemBlockCdramVirToPhy (user): pa = va - 0x40000000 (preserve ldr r1, [r4, #40])
-        (0x8100bbe6,
+        (c["cdram_v2p_u"],
          bytes.fromhex("b3f1c24f" "a16a" "2cbf" "03f13f43" "03f14743"),
-         assemble_thumb("ldr r1, [r4, #40]; add.w r3, r3, #0xc0000000; nop; nop; nop; nop; nop", 0x8100bbe6)),
+         assemble_thumb("ldr r1, [r4, #40]; add.w r3, r3, #0xc0000000; nop; nop; nop; nop; nop", c["cdram_v2p_u"])),
         # Hook 1: PartitionAllocMemBlockCoreByCommandRaw -> promote domain-0 >=4M/16M VA alignment
-        (0x8100bb12,
-         bytes.fromhex("fff72bfe"),
-         assemble_thumb("bl target", 0x8100bb12, {"target": (cave_va + 0x00) | 1})),
+        (c["va_call"],
+         bytes.fromhex(c["va_orig"]),
+         assemble_thumb("bl target", c["va_call"], {"target": (cave_va + 0x00) | 1})),
         # Hook 2a: PhyMemPartAllocPhyPageBuddyRaw buddy 1M refill -> allocate from low end (0x11)
-        # so the 512 MiB-aligned top end (0x60000000 down) stays unfragmented for 4M/16M superblocks
-        (0x8100e0a6,
+        (c["buddy"],
          bytes.fromhex("1322"),
          bytes.fromhex("1122")),
         # Hook 2b: PhyMemPartAllocPhyPageBuddyRaw >=1M direct alloc -> 16M/4M top-down aligned PA carve
-        (0x8100e0f4,
-         bytes.fromhex("fff728fe"),
-         assemble_thumb("bl target", 0x8100e0f4, {"target": (cave_va + 0x04) | 1})),
+        (c["phy_call"],
+         bytes.fromhex(c["phy_orig"]),
+         assemble_thumb("bl target", c["phy_call"], {"target": (cave_va + 0x04) | 1})),
         # Hook 3: PartitionAllocMemBlockCdram -> promote >=4M/16M CDRAM alignment (aligns PA+VA)
-        (0x8100b8c2,
-         bytes.fromhex("03f0abf9"),
-         assemble_thumb("bl target", 0x8100b8c2, {"target": (cave_va + 0x08) | 1})),
+        (c["cdram_call"],
+         bytes.fromhex(c["cdram_orig"]),
+         assemble_thumb("bl target", c["cdram_call"], {"target": (cave_va + 0x08) | 1})),
     ]
 
-    # s_userPartitions[] (0x810289C0): reclaim upper 112 MiB of unused
-    # SceKernelUserCDialogNC into SceKernelUserUncache within SGX543 Heap 20
-    # [0x68000000, 0x80000000) while preserving stock partition ordering
-    # (TinyPartitionInitRaw requires 16 MiB alignment on vbase and size >= 16 MiB).
-    cdialog_vbase_off = seg0_off + 0x81028a88 - seg0_va
+    cdialog_vbase_off = seg0_off + c["cdialog"] - seg0_va
     cdialog_vbase = struct.unpack("<I", buf[cdialog_vbase_off:cdialog_vbase_off + 4])[0]
     if cdialog_vbase != 0x68000000:
         raise RuntimeError(
-            f"sysmem.elf @ 0x81028a88: expected SceKernelUserCDialogNC vbase 0x68000000, "
+            f"sysmem.elf @ {c['cdialog']:#x}: expected SceKernelUserCDialogNC vbase 0x68000000, "
             f"got 0x{cdialog_vbase:08x}"
         )
 
     data_patches = [
         # [4] SceKernelUserUncache:    0x70000000 (256 MiB) -> 0x69000000 (368 MiB)
-        (0x81028a48,
+        (c["uncache"],
          struct.pack("<II", 0x70000000, 0x10000000),
          struct.pack("<II", 0x69000000, 0x17000000)),
         # [6] SceKernelUserCDialogNC:  0x68000000 (128 MiB) -> 0x68000000 ( 16 MiB, vbase untouched)
-        (0x81028a8c,
+        (c["cdialog"] + 4,
          struct.pack("<I", 0x08000000),
          struct.pack("<I", 0x01000000)),
     ]
@@ -484,11 +623,11 @@ def build_sysmem():
     elf_out = os.path.join(OUT_DIR, "sysmem.elf")
     skprx_out = os.path.join(OUT_DIR, "sysmem.skprx")
     open(elf_out, "wb").write(buf)
-    pack_fself(elf_out, skprx_out, os.path.join(FW_DIR, "fs/os0/kd/sysmem.skprx"))
+    pack_fself(elf_out, skprx_out, fw_path("fs/os0/kd/sysmem.skprx"))
 
     for va, _, rep in code_patches:
         print(disasm_thumb(buf[seg0_off + va - seg0_va:seg0_off + va - seg0_va + len(rep)], va))
-    for name, va in (("SceKernelUserUncache", 0x81028a48), ("SceKernelUserCDialogNC", 0x81028a88)):
+    for name, va in (("SceKernelUserUncache", c["uncache"]), ("SceKernelUserCDialogNC", c["cdialog"])):
         off = seg0_off + va - seg0_va
         vbase, sz = struct.unpack("<II", buf[off:off + 8])
         print(f"  0x{va:08x} {name}: vbase=0x{vbase:08x} size=0x{sz:08x} ({sz // (1024 * 1024)} MiB)")
@@ -499,18 +638,16 @@ def build_sysmem():
 # 1c. acmgr.elf -> acmgr.skprx (Allow user threads read/stat on FAT attrs 6/7)
 # ==============================================================================
 def build_acmgr():
-    print("\n=== Patching acmgr.elf (SceSblACMgr FAT attr 6/7 user read access) ===")
-    src = os.path.join(FW_DIR, "elf/os0/kd/acmgr.elf")
+    c = CFG["acmgr"]
+    print(f"\n=== Patching acmgr.elf [{CFG['label']}] (SceSblACMgr FAT attr 6/7 user read access) ===")
+    src = fw_kd_elf("acmgr")
     buf = bytearray(open(src, "rb").read())
     _, _, phdrs = parse_elf_phdrs(buf)
     relocs = decode_sce_reloc_offsets(buf, phdrs)
     seg0_off, seg0_va = phdrs[0][1], phdrs[0][2]
 
     patches = [
-        # fatfsUserPermissions[6..7] (0x8100284c..0x81002853): 0x0, 0x0 -> 0x1, 0x1 (VFS_AC_MODE_READ)
-        # Allows user processes (0x10/0x20) to stat/read/load files such as ur0:data/libshacccg.suprx
-        # carrying kernel/system FAT attributes 6 (0x0006) or 7 (0x0004) while keeping write denied.
-        (0x8100284c,
+        (c["slot6"],
          struct.pack("<2I", 0x0, 0x0),
          struct.pack("<2I", 0x1, 0x1)),
     ]
@@ -520,9 +657,9 @@ def build_acmgr():
     elf_out = os.path.join(OUT_DIR, "acmgr.elf")
     skprx_out = os.path.join(OUT_DIR, "acmgr.skprx")
     open(elf_out, "wb").write(buf)
-    pack_fself(elf_out, skprx_out, os.path.join(FW_DIR, "fs/os0/kd/acmgr.skprx"))
+    pack_fself(elf_out, skprx_out, fw_path("fs/os0/kd/acmgr.skprx"))
 
-    tbl = struct.unpack_from("<8I", buf, seg0_off + (0x81002834 - seg0_va))
+    tbl = struct.unpack_from("<8I", buf, seg0_off + (c["tbl_base"] - seg0_va))
     print(f"  fatfsUserPermissions = {[hex(x) for x in tbl]}")
     print(f"  -> wrote {skprx_out} ({os.path.getsize(skprx_out)} bytes)")
     return skprx_out
@@ -532,8 +669,9 @@ def build_acmgr():
 # 2. authmgr.elf -> authmgr.skprx
 # ==============================================================================
 def build_authmgr():
-    print("\n=== Patching authmgr.elf ===")
-    src = os.path.join(FW_DIR, "elf/os0/kd/authmgr.elf")
+    c = CFG["authmgr"]
+    print(f"\n=== Patching authmgr.elf [{CFG['label']}] ===")
+    src = fw_kd_elf("authmgr")
     buf = bytearray(open(src, "rb").read())
     _, _, phdrs = parse_elf_phdrs(buf)
     relocs = decode_sce_reloc_offsets(buf, phdrs)
@@ -548,8 +686,8 @@ def build_authmgr():
             "authmgr_v2p":              0x810000e8 | 1,  # Thumb function
             "authhdr_cont":             0x810007f0 | 1,
             "authmgr_send_packet_core": 0x81000240 | 1,  # Thumb function
-            "authmgr_memset":           0x81000e60,      # ARM import stub
-            "authmgr_memcpy":           0x81000e70,      # ARM import stub
+            "authmgr_memset":           c["memset"],     # ARM import stub
+            "authmgr_memcpy":           c["memcpy"],     # ARM import stub
             "setup_cont":               0x81000978 | 1,
             "authseg_cont":             0x810009d2 | 1,
         },
@@ -560,7 +698,7 @@ def build_authmgr():
          assemble_thumb("b.w target; nop; nop", 0x810007e8, {"target": (cave_va + 0x00) | 1})),
         (0x81000854, bytes.fromhex("fff7f4fc"),
          assemble_thumb("bl target", 0x81000854, {"target": (cave_va + 0x0c) | 1})),
-        (0x81000972, bytes.fromhex("204600f074ea"),
+        (0x81000972, bytes.fromhex(c["setup_orig"]),
          assemble_thumb("b.w target; nop", 0x81000972, {"target": (cave_va + 0x04) | 1})),
         (0x810009cc, bytes.fromhex("3f3626f03f06"),
          assemble_thumb("b.w target; nop", 0x810009cc, {"target": (cave_va + 0x08) | 1})),
@@ -572,7 +710,7 @@ def build_authmgr():
     elf_out = os.path.join(OUT_DIR, "authmgr.elf")
     skprx_out = os.path.join(OUT_DIR, "authmgr.skprx")
     open(elf_out, "wb").write(buf)
-    pack_fself(elf_out, skprx_out, os.path.join(FW_DIR, "fs/os0/kd/authmgr.skprx"))
+    pack_fself(elf_out, skprx_out, fw_path("fs/os0/kd/authmgr.skprx"))
 
     for va, _, rep in patches:
         print(disasm_thumb(buf[seg0_off + va - seg0_va:seg0_off + va - seg0_va + len(rep)], va))
@@ -587,8 +725,8 @@ def build_authmgr():
 # 3. sdif.elf -> sdif.skprx
 # ==============================================================================
 def build_sdif():
-    print("\n=== Patching sdif.elf ===")
-    src = os.path.join(FW_DIR, "elf/os0/kd/sdif.elf")
+    print(f"\n=== Patching sdif.elf [{CFG['label']}] ===")
+    src = fw_kd_elf("sdif")
     buf = bytearray(open(src, "rb").read())
     _, _, phdrs = parse_elf_phdrs(buf)
     relocs = decode_sce_reloc_offsets(buf, phdrs)
@@ -612,7 +750,7 @@ def build_sdif():
     elf_out = os.path.join(OUT_DIR, "sdif.elf")
     skprx_out = os.path.join(OUT_DIR, "sdif.skprx")
     open(elf_out, "wb").write(buf)
-    pack_fself(elf_out, skprx_out, os.path.join(FW_DIR, "fs/os0/kd/sdif.skprx"))
+    pack_fself(elf_out, skprx_out, fw_path("fs/os0/kd/sdif.skprx"))
 
     for va, _, rep in patches:
         print(disasm_thumb(buf[seg0_off + va - seg0_va:seg0_off + va - seg0_va + len(rep)], va))
@@ -626,8 +764,8 @@ def build_sdif():
 # 4. sdstor.elf -> sdstor.skprx
 # ==============================================================================
 def build_sdstor():
-    print("\n=== Patching sdstor.elf ===")
-    src = os.path.join(FW_DIR, "elf/os0/kd/sdstor.elf")
+    print(f"\n=== Patching sdstor.elf [{CFG['label']}] ===")
+    src = fw_kd_elf("sdstor")
     buf = bytearray(open(src, "rb").read())
     _, _, phdrs = parse_elf_phdrs(buf)
     relocs = decode_sce_reloc_offsets(buf, phdrs)
@@ -644,7 +782,7 @@ def build_sdstor():
     elf_out = os.path.join(OUT_DIR, "sdstor.elf")
     skprx_out = os.path.join(OUT_DIR, "sdstor.skprx")
     open(elf_out, "wb").write(buf)
-    pack_fself(elf_out, skprx_out, os.path.join(FW_DIR, "fs/os0/kd/sdstor.skprx"))
+    pack_fself(elf_out, skprx_out, fw_path("fs/os0/kd/sdstor.skprx"))
 
     for va, _, rep in patches:
         print(disasm_thumb(buf[seg0_off + va - seg0_va:seg0_off + va - seg0_va + len(rep)], va))
@@ -655,11 +793,12 @@ def build_sdstor():
 # 5. sysstatemgr.elf -> sysstatemgr*.skprx
 # ==============================================================================
 def build_sysstatemgr(cfg_path, out_stem):
-    print(f"\n=== Patching sysstatemgr.elf -> {out_stem}.skprx ({cfg_path}) ===")
+    c = CFG["sysstatemgr"]
+    print(f"\n=== Patching sysstatemgr.elf [{CFG['label']}] -> {out_stem}.skprx ({cfg_path}) ===")
     cfg_bytes = cfg_path.encode("ascii") + b"\x00"
     assert len(cfg_bytes) <= 26, f"Config path too long ({len(cfg_bytes)} > 26): {cfg_path}"
 
-    src = os.path.join(FW_DIR, "elf/os0/kd/sysstatemgr.elf")
+    src = fw_kd_elf("sysstatemgr")
     buf = bytearray(open(src, "rb").read())
     _, _, phdrs = parse_elf_phdrs(buf)
     relocs = decode_sce_reloc_offsets(buf, phdrs)
@@ -670,7 +809,6 @@ def build_sysstatemgr(cfg_path, out_stem):
 
     patches = [
         # Skip mounting os0:kd/bootimage.skprx (-3.04 MiB KD boot peak)
-        # 8100007a: cbnz r0, 0x81000086 -> b.n 0x81000086
         (0x8100007a, bytes.fromhex("20b9"),
          assemble_thumb("b.n target", 0x8100007a, {"target": 0x81000086 | 1})),
         # SceSysstatemgrReserved: 0x180000 -> 0x1000 (+1.5 MiB KD)
@@ -682,8 +820,8 @@ def build_sysstatemgr(cfg_path, out_stem):
         # Allow plaintext psp2config.txt without QAF flag
         (0x81000e2c, bytes.fromhex("40b1"),     assemble_thumb("nop", 0x81000e2c)),
         # Config path strings (vita & dolce)
-        (0x810023c0, b"os0:psp2config_dolce.skprx\x00", dolce_slot),
-        (0x810023db, b"os0:psp2config_vita.skprx\x00",  vita_slot),
+        (c["dolce"], b"os0:psp2config_dolce.skprx\x00", dolce_slot),
+        (c["vita"],  b"os0:psp2config_vita.skprx\x00",  vita_slot),
     ]
     check_no_reloc_overlap(out_stem, relocs, seg0_va, patches)
     patch_bytes_checked(buf, seg0_off, seg0_va, patches, out_stem)
@@ -691,22 +829,19 @@ def build_sysstatemgr(cfg_path, out_stem):
     elf_out = os.path.join(OUT_DIR, f"{out_stem}.elf")
     skprx_out = os.path.join(OUT_DIR, f"{out_stem}.skprx")
     open(elf_out, "wb").write(buf)
-    pack_fself(elf_out, skprx_out, os.path.join(FW_DIR, "fs/os0/kd/sysstatemgr.skprx"))
+    pack_fself(elf_out, skprx_out, fw_path("fs/os0/kd/sysstatemgr.skprx"))
 
-    print("  strings:", repr(bytes(buf[seg0_off + 0x23c0:seg0_off + 0x23f5])))
+    str_off = seg0_off + (c["dolce"] - seg0_va)
+    print("  strings:", repr(bytes(buf[str_off:str_off + 53])))
     return skprx_out
 
 
 # ==============================================================================
 # 6. processmgr.elf -> processmgr*.skprx (Profile-parameterized LPDDR2 + 128M CDRAM)
-#    All profiles allocate 2 MiB Shared, 1 MiB CDialog, 0 MiB Shell (aliased),
-#    128 MiB CDRAM (Shell CDRAM aliased), and give all remaining LPDDR2 to Game:
-#      Default         (24M KD,  1M PhyCont): 482 MiB Game @ 0x41E00000
-#      Venezia         (24M KD, 26M PhyCont): 457 MiB Game @ 0x43700000
-#      Networking      (26M KD,  1M PhyCont): 480 MiB Game @ 0x42000000
-#      Venezia + Net   (26M KD, 26M PhyCont): 455 MiB Game @ 0x43900000
 # ==============================================================================
 def build_processmgr(kd_mb, phycont_mb, out_stem):
+    c = CFG["processmgr"]
+    d = c["delta"]
     kd_end = 0x40200000 + kd_mb * 0x100000
     phycont_sz = phycont_mb * 0x100000
     shared_off = phycont_sz
@@ -719,55 +854,60 @@ def build_processmgr(kd_mb, phycont_mb, out_stem):
     assert (game_base & 0xffff) == 0 and (game_sz & 0xffff) == 0
 
     print(
-        f"\n=== Patching processmgr.elf -> {out_stem}.skprx "
+        f"\n=== Patching processmgr.elf [{CFG['label']}] -> {out_stem}.skprx "
         f"({game_mb}M Main @ {game_base:#x}, {phycont_mb}M PhyCont, {kd_mb}M KD, 128M CDRAM) ==="
     )
-    src = os.path.join(FW_DIR, "elf/os0/kd/processmgr.elf")
+    src = fw_kd_elf("processmgr")
     buf = bytearray(open(src, "rb").read())
     _, _, phdrs = parse_elf_phdrs(buf)
     relocs = decode_sce_reloc_offsets(buf, phdrs)
     seg0_off, seg0_va = phdrs[0][1], phdrs[0][2]
     seg1_va, seg1_memsz = phdrs[1][2], phdrs[1][5]
-    assert seg1_va <= 0x8100ef64 and 0x8100ef88 < seg1_va + seg1_memsz, (
+    assert seg1_va <= c["shell_part"] and c["cdialog_part"] < seg1_va + seg1_memsz, (
         f"g_shellPart/g_gameCDialogPart not in same seg1 ({seg1_va:#x}+{seg1_memsz:#x})"
     )
-    cave_va = 0x8100c190
+    cave_va = c["cave_va"]
+    cdialog_part_off = c["cdialog_part"] - c["shell_part"]
 
-    cave = assemble_cave_file(os.path.join(CAVES_DIR, "processmgr_cave.S"), cave_va)
+    cave = assemble_cave_file(
+        os.path.join(CAVES_DIR, "processmgr_cave.S"),
+        cave_va,
+        as_defsyms={"GAME_CDIALOG_PART_OFF": cdialog_part_off},
+    )
 
     patches = [
         # PhyCont size
-        (0x8100812c, bytes.fromhex("4ff0d073"),
-         assemble_thumb(f"mov.w r3, #{phycont_sz:#x}", 0x8100812c)),
+        (0x8100812c + d, bytes.fromhex("4ff0d073"),
+         assemble_thumb(f"mov.w r3, #{phycont_sz:#x}", 0x8100812c + d)),
         # Shared base = r5 + shared_off, size = 2 MiB
-        (0x81008152, bytes.fromhex("05f1d072"),
-         assemble_thumb(f"add.w r2, r5, #{shared_off:#x}", 0x81008152)),
-        (0x81008156, bytes.fromhex("4ff40003"),
-         assemble_thumb(f"mov.w r3, #{shared_sz:#x}", 0x81008156)),
+        (0x81008152 + d, bytes.fromhex("05f1d072"),
+         assemble_thumb(f"add.w r2, r5, #{shared_off:#x}", 0x81008152 + d)),
+        (0x81008156 + d, bytes.fromhex("4ff40003"),
+         assemble_thumb(f"mov.w r3, #{shared_sz:#x}", 0x81008156 + d)),
         # GameCDialog base = r5 + cdialog_off, size = 1 MiB
-        (0x8100817c, bytes.fromhex("05f10872"),
-         assemble_thumb(f"add.w r2, r5, #{cdialog_off:#x}", 0x8100817c)),
-        (0x81008180, bytes.fromhex("4ff41003"),
-         assemble_thumb(f"mov.w r3, #{cdialog_sz:#x}", 0x81008180)),
+        (0x8100817c + d, bytes.fromhex("05f10872"),
+         assemble_thumb(f"add.w r2, r5, #{cdialog_off:#x}", 0x8100817c + d)),
+        (0x81008180 + d, bytes.fromhex("4ff41003"),
+         assemble_thumb(f"mov.w r3, #{cdialog_sz:#x}", 0x81008180 + d)),
         # Skip Shell creation: alias g_shellPart = g_gameCDialogPart (0 MiB)
-        (0x810081d8, bytes.fromhex("fff7f8f9"),
-         assemble_thumb("bl target", 0x810081d8, {"target": (cave_va + 0x04) | 1})),
+        (0x810081d8 + d, bytes.fromhex("fff7f8f9"),
+         assemble_thumb("bl target", 0x810081d8 + d, {"target": (cave_va + 0x04) | 1})),
         # Game Main size & base (fills up to 0x60000000)
-        (0x81008208, bytes.fromhex("002814bf4ff000534ff08053"),
+        (0x81008208 + d, bytes.fromhex("002814bf4ff000534ff08053"),
          assemble_thumb(
              f"movs r3, #0; movt r3, #{game_sz >> 16:#x}; movs r2, #0; nop; nop",
-             0x81008208)),
-        (0x81008224, bytes.fromhex("4ff0a042"),
-         assemble_thumb(f"movt r2, #{game_base >> 16:#x}", 0x81008224)),
-        # Skip ShellCdram creation (set r0 = 0 and branch to cmp r0, #0 at 0x8100827a)
-        (0x8100826e, bytes.fromhex("4ff01c524ff08073fff7a9f9"),
-         assemble_thumb("movs r0, #0; b.n target; nop; nop; nop; nop", 0x8100826e, {"target": 0x8100827a | 1})),
+             0x81008208 + d)),
+        (0x81008224 + d, bytes.fromhex("4ff0a042"),
+         assemble_thumb(f"movt r2, #{game_base >> 16:#x}", 0x81008224 + d)),
+        # Skip ShellCdram creation (set r0 = 0 and branch to cmp r0, #0)
+        (0x8100826e + d, bytes.fromhex("4ff01c524ff08073fff7a9f9"),
+         assemble_thumb("movs r0, #0; b.n target; nop; nop; nop; nop", 0x8100826e + d, {"target": (0x8100827a + d) | 1})),
         # GameCdram size: 0x7000000 (112 MiB) -> 0x8000000 (128 MiB at 0x20000000)
-        (0x810082a2, bytes.fromhex("4ff0e063"),
-         assemble_thumb("mov.w r3, #0x8000000", 0x810082a2)),
+        (0x810082a2 + d, bytes.fromhex("4ff0e063"),
+         assemble_thumb("mov.w r3, #0x8000000", 0x810082a2 + d)),
         # Call cave_alias_cdram to alias g_shellCdramPart = g_gameCdramPart + replay movs r0, #7; ldr r2, [r6, #0]
-        (0x810082ae, bytes.fromhex("07203268"),
-         assemble_thumb("bl target", 0x810082ae, {"target": (cave_va + 0x00) | 1})),
+        (0x810082ae + d, bytes.fromhex("07203268"),
+         assemble_thumb("bl target", 0x810082ae + d, {"target": (cave_va + 0x00) | 1})),
     ]
     check_no_reloc_overlap(out_stem, relocs, seg0_va, patches)
     patch_bytes_checked(buf, seg0_off, seg0_va, patches, out_stem)
@@ -776,12 +916,12 @@ def build_processmgr(kd_mb, phycont_mb, out_stem):
     elf_out = os.path.join(OUT_DIR, f"{out_stem}.elf")
     skprx_out = os.path.join(OUT_DIR, f"{out_stem}.skprx")
     open(elf_out, "wb").write(buf)
-    pack_fself(elf_out, skprx_out, os.path.join(FW_DIR, "fs/os0/kd/processmgr.skprx"))
+    pack_fself(elf_out, skprx_out, fw_path("fs/os0/kd/processmgr.skprx"))
     return skprx_out
 
 
 # ==============================================================================
-# 6b. Extract 23 core stock drivers from bootimage -> build/patched/kd/*.skprx
+# 6b. Extract 23 core stock drivers from bootimage -> OUT_DIR/kd/*.skprx
 #     (av_config, power, net_ps, and sysmodule_net are patched separately below.)
 # ==============================================================================
 KD_DRIVERS = [
@@ -793,14 +933,13 @@ KD_DRIVERS = [
 ]
 
 def extract_bootimage_kd():
-    print(f"\n=== Extracting {len(KD_DRIVERS)} core stock drivers from bootimage -> build/patched/kd/ ===")
+    print(f"\n=== Extracting {len(KD_DRIVERS)} core stock drivers [{CFG['label']}] -> {OUT_DIR}/kd/ ===")
     kd_out = os.path.join(OUT_DIR, "kd")
     os.makedirs(kd_out, exist_ok=True)
-    bi_like = os.path.join(FW_DIR, "fs/os0/kd/bootimage.skprx")
+    bi_like = fw_path("fs/os0/kd/bootimage.skprx")
     tot = 0
     for stem in KD_DRIVERS:
-        src_elf = os.path.join(FW_DIR, "elf/os0/kd/bootimage", f"{stem}.elf")
-        assert os.path.exists(src_elf), f"Missing {src_elf}"
+        src_elf = fw_bootimage_elf(stem)
         dst_skprx = os.path.join(kd_out, f"{stem}.skprx")
         if (not os.path.exists(dst_skprx) or
                 os.path.getmtime(dst_skprx) < os.path.getmtime(src_elf)):
@@ -811,14 +950,10 @@ def extract_bootimage_kd():
 
 # ==============================================================================
 # 6c-2. bootimage/power.elf -> kd/power.skprx (Max OC: 500 / 222 / 222 / 166 MHz)
-#       Locks hardware clocks at ARM 500 (494) MHz, BUS 222 MHz, GPU 222 MHz,
-#       GPU XBAR 166 MHz from boot and preserves them across process creation
-#       and resume. Sets voltageIndex[9] = 1 (factory-fused 444 MHz rail) so
-#       selector 9 never indexes uninitialized armVoltageTable[0].
 # ==============================================================================
 def build_power():
-    print("\n=== Patching bootimage/power.elf (Max OC: ARM 500, BUS 222, GPU 222, XBAR 166 MHz) ===")
-    src = os.path.join(FW_DIR, "elf/os0/kd/bootimage/power.elf")
+    print(f"\n=== Patching bootimage/power.elf [{CFG['label']}] (Max OC: ARM 500, BUS 222, GPU 222, XBAR 166 MHz) ===")
+    src = fw_bootimage_elf("power")
     buf = bytearray(open(src, "rb").read())
     _, _, phdrs = parse_elf_phdrs(buf)
     relocs = decode_sce_reloc_offsets(buf, phdrs)
@@ -887,7 +1022,7 @@ def build_power():
     elf_out = os.path.join(OUT_DIR, "power.elf")
     skprx_out = os.path.join(kd_out, "power.skprx")
     open(elf_out, "wb").write(buf)
-    pack_fself(elf_out, skprx_out, os.path.join(FW_DIR, "fs/os0/kd/bootimage.skprx"))
+    pack_fself(elf_out, skprx_out, fw_path("fs/os0/kd/bootimage.skprx"))
 
     print("  -- power cave --")
     print(disasm_thumb(cave, cave_va))
@@ -896,37 +1031,34 @@ def build_power():
 
 
 # ==============================================================================
-# 6d. Networking profile modules:
-#       - kd/net_ps.skprx         (SceNetPs + automatic lo0 127.0.0.1 bringup)
-#       - kd/sysmodule_net.skprx  (redirects libnetctl.suprx -> ur0:gameos/us/)
-#       - us/libnetctl.suprx      (offline-safe SceLibNetCtl without SceShell)
+# 6d. Networking profile modules
 # ==============================================================================
 def build_net_ps():
-    print("\n=== Patching bootimage/net_ps.elf (SceNetPs + lo0 127.0.0.1 bringup) ===")
-    src = os.path.join(FW_DIR, "elf/os0/kd/bootimage/net_ps.elf")
+    c = CFG["net_ps"]
+    print(f"\n=== Patching bootimage/net_ps.elf [{CFG['label']}] (SceNetPs + lo0 127.0.0.1 bringup) ===")
+    src = fw_bootimage_elf("net_ps")
     buf = bytearray(open(src, "rb").read())
     _, _, phdrs = parse_elf_phdrs(buf)
     relocs = decode_sce_reloc_offsets(buf, phdrs)
     seg0_off, seg0_va = phdrs[0][1], phdrs[0][2]
-    cave_va = 0x8102ded0
+    cave_va = c["cave_va"]
 
     cave = assemble_cave_file(
         os.path.join(CAVES_DIR, "net_ps_cave.S"),
         cave_va,
         defsyms={
-            "net_ps_if_alloc_sadl": 0x8100ede4 | 1,
-            "net_ps_in_control":    0x8101a438 | 1,
+            "net_ps_if_alloc_sadl": c["if_alloc_sadl"] | 1,
+            "net_ps_in_control":    c["in_control"] | 1,
         },
     )
 
     patches = [
         # loopattach tail: bl if_alloc_sadl; pop {r3..r7, pc} -> b.w cave_lo0_init; nop
-        (0x81010ac0, bytes.fromhex("fef790f9f8bd"),
-         assemble_thumb("b.w target; nop", 0x81010ac0, {"target": cave_va | 1})),
-        # in_pcbbind (in_pcb_sce.patch:93): bypass SCE reserved-port EACCES check
-        # (ports <1024, 9293..9308, 40000..65535 fail on CEX without DIPSW_DEVELOPMENT_MODE)
-        (0x8101b716, bytes.fromhex("0ef04ffd"),
-         assemble_thumb("b.n target; nop", 0x8101b716, {"target": 0x8101b72c | 1})),
+        (c["loop_tail"], bytes.fromhex("fef790f9f8bd"),
+         assemble_thumb("b.w target; nop", c["loop_tail"], {"target": cave_va | 1})),
+        # in_pcbbind: bypass SCE reserved-port EACCES check
+        (c["pcbbind"], bytes.fromhex(c["pcbbind_orig"]),
+         assemble_thumb("b.n target; nop", c["pcbbind"], {"target": c["pcbbind_dst"] | 1})),
     ]
     check_no_reloc_overlap("net_ps.elf", relocs, seg0_va, patches)
     patch_bytes_checked(buf, seg0_off, seg0_va, patches, "net_ps.elf")
@@ -937,7 +1069,7 @@ def build_net_ps():
     elf_out = os.path.join(OUT_DIR, "net_ps.elf")
     skprx_out = os.path.join(kd_out, "net_ps.skprx")
     open(elf_out, "wb").write(buf)
-    pack_fself(elf_out, skprx_out, os.path.join(FW_DIR, "fs/os0/kd/bootimage.skprx"))
+    pack_fself(elf_out, skprx_out, fw_path("fs/os0/kd/bootimage.skprx"))
 
     print("  -- net_ps cave --")
     print(disasm_thumb(cave, cave_va))
@@ -946,8 +1078,8 @@ def build_net_ps():
 
 
 def build_sysmodule_net():
-    print("\n=== Patching bootimage/sysmodule.elf -> kd/sysmodule_net.skprx ===")
-    src = os.path.join(FW_DIR, "elf/os0/kd/bootimage/sysmodule.elf")
+    print(f"\n=== Patching bootimage/sysmodule.elf [{CFG['label']}] -> kd/sysmodule_net.skprx ===")
+    src = fw_bootimage_elf("sysmodule")
     buf = bytearray(open(src, "rb").read())
     _, _, phdrs = parse_elf_phdrs(buf)
     relocs = decode_sce_reloc_offsets(buf, phdrs)
@@ -976,7 +1108,7 @@ def build_sysmodule_net():
     elf_out = os.path.join(OUT_DIR, "sysmodule_net.elf")
     skprx_out = os.path.join(kd_out, "sysmodule_net.skprx")
     open(elf_out, "wb").write(buf)
-    pack_fself(elf_out, skprx_out, os.path.join(FW_DIR, "fs/os0/kd/bootimage.skprx"))
+    pack_fself(elf_out, skprx_out, fw_path("fs/os0/kd/bootimage.skprx"))
 
     print("  -- sysmodule_net cave --")
     print(disasm_thumb(cave, cave_va))
@@ -985,8 +1117,8 @@ def build_sysmodule_net():
 
 
 def build_libnetctl():
-    print("\n=== Patching vs0/sys/external/libnetctl.elf (offline SceLibNetCtl) ===")
-    src = os.path.join(FW_DIR, "elf/vs0/sys/external/libnetctl.elf")
+    print(f"\n=== Patching vs0/sys/external/libnetctl.elf [{CFG['label']}] (offline SceLibNetCtl) ===")
+    src = fw_vs0_ext_elf("libnetctl")
     buf = bytearray(open(src, "rb").read())
     _, _, phdrs = parse_elf_phdrs(buf)
     relocs = decode_sce_reloc_offsets(buf, phdrs)
@@ -1060,7 +1192,7 @@ def build_libnetctl():
     elf_out = os.path.join(OUT_DIR, "libnetctl.elf")
     suprx_out = os.path.join(us_out, "libnetctl.suprx")
     open(elf_out, "wb").write(buf)
-    pack_fself(elf_out, suprx_out, os.path.join(FW_DIR, "fs/vs0/sys/external/libnetctl.suprx"))
+    pack_fself(elf_out, suprx_out, fw_path("fs/vs0/sys/external/libnetctl.suprx"))
 
     print("  -- libnetctl cave --")
     print(disasm_thumb(cave, cave_va))
@@ -1069,19 +1201,12 @@ def build_libnetctl():
 
 
 # ==============================================================================
-# 6e. os0:kd/modulemgr.elf -> modulemgr.skprx (boot_bundle overlay) +
-#     vs0:sys/external/libshellsvc.elf -> us/libshellsvc.suprx
-#
-#     Without SceShell, ShellSvcClient::connect() fails with SERVER_NOT_FOUND
-#     and ShellSvcClient::getClient() returns NULL even though m_pClient is a
-#     valid disconnected IPMI::ClientImpl whose methods all safely check
-#     m_sessionId == 0 and return IPMI_ERROR_NOT_CONNECTED. None of SceShellUtil,
-#     SceShellSvc event wrappers, ScePromoterUtil, or SceNotificationUtil check
-#     for NULL before dereferencing pClient->vtable (DFAR=0x0 DATA ABORT).
+# 6e. os0:kd/modulemgr.elf -> modulemgr.skprx + vs0:libshellsvc.suprx
 # ==============================================================================
 def build_modulemgr():
-    print("\n=== Patching modulemgr.elf (redirect preload libshellsvc.suprx -> ur0:gameos/us/) ===")
-    src = os.path.join(FW_DIR, "elf/os0/kd/modulemgr.elf")
+    c = CFG["modulemgr"]
+    print(f"\n=== Patching modulemgr.elf [{CFG['label']}] (redirect preload libshellsvc.suprx -> ur0:gameos/us/) ===")
+    src = fw_kd_elf("modulemgr")
     buf = bytearray(open(src, "rb").read())
     _, _, phdrs = parse_elf_phdrs(buf)
     relocs = decode_sce_reloc_offsets(buf, phdrs)
@@ -1092,11 +1217,8 @@ def build_modulemgr():
     new_path_padded = new_path + b"\x00" * (len(old_path) - len(new_path))
 
     patches = [
-        # g_preloadModules[8].path (0x8100d4e4): vs0:sys/external/ -> ur0:gameos/us/
-        (0x8100d4e4, old_path, new_path_padded),
-        # g_preloadModules[8].flags (0x8100d0a4): clear PRELOAD_SHARED (0x32 -> 0x30)
-        # matching apputil.suprx so each user process loads ur0:gameos/us/libshellsvc.suprx directly
-        (0x8100d0a4, struct.pack("<I", 0x32), struct.pack("<I", 0x30)),
+        (c["path"],  old_path, new_path_padded),
+        (c["flags"], struct.pack("<I", 0x32), struct.pack("<I", 0x30)),
     ]
     check_no_reloc_overlap("modulemgr.elf", relocs, seg0_va, patches)
     patch_bytes_checked(buf, seg0_off, seg0_va, patches, "modulemgr.elf")
@@ -1104,15 +1226,15 @@ def build_modulemgr():
     elf_out = os.path.join(OUT_DIR, "modulemgr.elf")
     skprx_out = os.path.join(OUT_DIR, "modulemgr.skprx")
     open(elf_out, "wb").write(buf)
-    pack_fself(elf_out, skprx_out, os.path.join(FW_DIR, "fs/os0/kd/modulemgr.skprx"))
+    pack_fself(elf_out, skprx_out, fw_path("fs/os0/kd/modulemgr.skprx"))
 
     print(f"  -> wrote {skprx_out} ({os.path.getsize(skprx_out)} bytes)")
     return skprx_out
 
 
 def build_libshellsvc():
-    print("\n=== Patching vs0/sys/external/libshellsvc.elf (shell-less SceShellSvc) ===")
-    src = os.path.join(FW_DIR, "elf/vs0/sys/external/libshellsvc.elf")
+    print(f"\n=== Patching vs0/sys/external/libshellsvc.elf [{CFG['label']}] (shell-less SceShellSvc) ===")
+    src = fw_vs0_ext_elf("libshellsvc")
     buf = bytearray(open(src, "rb").read())
     _, _, phdrs = parse_elf_phdrs(buf)
     relocs = decode_sce_reloc_offsets(buf, phdrs)
@@ -1120,25 +1242,13 @@ def build_libshellsvc():
 
     nop16 = bytes.fromhex("00bf")
     patches = [
-        # 1. NOP all 7 (!m_connected -> return NULL) branches in ShellSvcClient::getClient()
-        #    so callers receive the valid disconnected m_pClient instead of NULL:
-        #      SceShellSvc_B31E7F1C (0x8100edbc): beq.n 0x8100ede0 -> nop
         (0x8100edd4, bytes.fromhex("04d0"), nop16),
-        #      SceShellSvc_1FAB9A1E (0x8100ede2): beq.n 0x8100ee44 -> nop
         (0x8100ee38, bytes.fromhex("04d0"), nop16),
-        #      SceShellSvc_D943CE15 (0x8100ee96): beq.n 0x8100ef1c -> nop
         (0x8100ef10, bytes.fromhex("04d0"), nop16),
-        #      SceShellSvc_FB03FBC9 (0x8100efa0): beq.n 0x8100f01c -> nop
         (0x8100f010, bytes.fromhex("04d0"), nop16),
-        #      SceShellSvc_BD4161B0 (0x8100f0c2): cbz r1, 0x8100f128 -> nop
         (0x8100f11c, bytes.fromhex("21b1"), nop16),
-        #      SceShellSvc_8D4F9F2E (0x8100f164): cbz r1, 0x8100f1ca -> nop
         (0x8100f1be, bytes.fromhex("21b1"), nop16),
-        #      SceShellSvc_B452A177 (0x8100f214): cbz r1, 0x8100f276 -> nop
         (0x8100f26a, bytes.fromhex("21b1"), nop16),
-        # 2. ShellSvcClient::connect() (0x8100f2f8): short-circuit after !m_connected check
-        #    at 0x8100f312 (zero relocs) to jump to epilogue (0x8100f398) returning
-        #    SHELL_SVC_ERROR_SERVER_NOT_FOUND (0x80100961) without pipe open/printf spam
         (0x8100f312,
          bytes.fromhex("206801a9026800ab5568"),
          assemble_thumb(
@@ -1146,8 +1256,6 @@ def build_libshellsvc():
              0x8100f312,
              {"epilogue": 0x8100f398 | 1},
          )),
-        # 3. SceShellUtil_D0DDEDBC (text clipboard length, 0x8100ea74): return 0 cleanly
-        #    instead of trapping on __breakpoint(0) when SceTextClipboardSema is absent
         (0x8100ea74,
          bytes.fromhex("10b50020"),
          assemble_thumb("movs r0, #0; bx lr", 0x8100ea74)),
@@ -1160,7 +1268,7 @@ def build_libshellsvc():
     elf_out = os.path.join(OUT_DIR, "libshellsvc.elf")
     suprx_out = os.path.join(us_out, "libshellsvc.suprx")
     open(elf_out, "wb").write(buf)
-    pack_fself(elf_out, suprx_out, os.path.join(FW_DIR, "fs/vs0/sys/external/libshellsvc.suprx"))
+    pack_fself(elf_out, suprx_out, fw_path("fs/vs0/sys/external/libshellsvc.suprx"))
 
     for va in (0x8100f312, 0x8100ea74):
         print(disasm_thumb(buf[seg0_off + va - seg0_va:seg0_off + va - seg0_va + 10], va))
@@ -1170,33 +1278,20 @@ def build_libshellsvc():
 
 # ==============================================================================
 # 6c. bootimage/av_config.elf -> kd/av_config.skprx
-#     Allow kernel GameOS supervisor (without SceShell) to call:
-#       - sceAVConfigSetDisplayBrightness (0xE0C1B743) -> native brightness control
-#       - sceAVConfigDisplayOn (0x28AAF909) -> enables speaker/headphone routing
-#       - sceAVConfigSetSystemVol (0xDC2EA264) -> hardware VOL+/VOL- control
-#       - sceAVConfigMuteOn (0xA16F1898) -> VOL+ & VOL- mute
-#       - sceAVConfigWriteRegSystemVol (0xC411D984) -> persist volume to regmgr
-#     All 5 take only register args (no user pointers) and only check
-#     sceSblACMgrIsSystemProgram(0) == 1 (blx 0x8100311c).
 # ==============================================================================
 def build_av_config():
-    print("\n=== Patching bootimage/av_config.elf (GameOS audio, volume & brightness) ===")
-    src = os.path.join(FW_DIR, "elf/os0/kd/bootimage/av_config.elf")
+    print(f"\n=== Patching bootimage/av_config.elf [{CFG['label']}] (GameOS audio, volume & brightness) ===")
+    src = fw_bootimage_elf("av_config")
     buf = bytearray(open(src, "rb").read())
     _, _, phdrs = parse_elf_phdrs(buf)
     relocs = decode_sce_reloc_offsets(buf, phdrs)
     seg0_off, seg0_va = phdrs[0][1], phdrs[0][2]
 
     patches = [
-        # sceAVConfigSetDisplayBrightness (0x81001985): blx 0x8100311c -> movs r0, #1; nop
         (0x81001994, bytes.fromhex("01f0c2eb"), assemble_thumb("movs r0, #1; nop", 0x81001994)),
-        # sceAVConfigSetSystemVol (0x81001f61): blx 0x8100311c -> movs r0, #1; nop
         (0x81001f80, bytes.fromhex("01f0cce8"), assemble_thumb("movs r0, #1; nop", 0x81001f80)),
-        # sceAVConfigWriteRegSystemVol (0x81002009): blx 0x8100311c -> movs r0, #1; nop
         (0x81002018, bytes.fromhex("01f080e8"), assemble_thumb("movs r0, #1; nop", 0x81002018)),
-        # sceAVConfigMuteOn (0x8100211d): blx 0x8100311c -> movs r0, #1; nop
         (0x8100212a, bytes.fromhex("00f0f8ef"), assemble_thumb("movs r0, #1; nop", 0x8100212a)),
-        # sceAVConfigDisplayOn (0x8100214d): blx 0x8100311c -> movs r0, #1; nop
         (0x8100215c, bytes.fromhex("00f0deef"), assemble_thumb("movs r0, #1; nop", 0x8100215c)),
     ]
     check_no_reloc_overlap("av_config.elf", relocs, seg0_va, patches)
@@ -1207,7 +1302,7 @@ def build_av_config():
     elf_out = os.path.join(OUT_DIR, "av_config.elf")
     skprx_out = os.path.join(kd_out, "av_config.skprx")
     open(elf_out, "wb").write(buf)
-    pack_fself(elf_out, skprx_out, os.path.join(FW_DIR, "fs/os0/kd/bootimage.skprx"))
+    pack_fself(elf_out, skprx_out, fw_path("fs/os0/kd/bootimage.skprx"))
 
     for va, _, _ in patches:
         print(disasm_thumb(buf[seg0_off + (va - seg0_va) - 2:seg0_off + (va - seg0_va) + 8], va - 2))
@@ -1219,16 +1314,14 @@ def build_av_config():
 # 7. bootimage/appmgr.elf -> appmgr.skprx
 # ==============================================================================
 def build_appmgr():
-    print("\n=== Patching bootimage/appmgr.elf ===")
-    src = os.path.join(FW_DIR, "elf/os0/kd/bootimage/appmgr.elf")
+    c = CFG["appmgr"]
+    print(f"\n=== Patching bootimage/appmgr.elf [{CFG['label']}] ===")
+    src = fw_bootimage_elf("appmgr")
     buf = bytearray(open(src, "rb").read())
     _, _, phdrs = parse_elf_phdrs(buf)
     relocs = decode_sce_reloc_offsets(buf, phdrs)
     seg0_off, seg0_va = phdrs[0][1], phdrs[0][2]
 
-    # appmgrIsValidTitleId (0x8101828c..0x810182df, 84 bytes):
-    # Accept any 9-char alphanumeric / '_' / '-' homebrew Title ID (e.g. VITASHELL)
-    # followed by NUL, while preserving the NPXS1 system-title check at 0x810182e0.
     title_id_orig = bytes.fromhex(
         "38b5044603780d46"
         "413b192b33d8" "4378413b192b2fd8" "8378413b192b2bd8" "c378413b192b27d8"
@@ -1267,41 +1360,35 @@ def build_appmgr():
         bne.n   fail
         b.n     pass
         """,
-        0x8101828c,
-        {"pass": 0x810182e0 | 1, "fail": 0x81018302 | 1},
+        c["tid"],
+        {"pass": c["tid_pass"] | 1, "fail": c["tid_fail"] | 1},
     )
     assert len(title_id_patch) <= len(title_id_orig) and (len(title_id_patch) & 1) == 0
     title_id_patch += b"\x00\xbf" * ((len(title_id_orig) - len(title_id_patch)) // 2)
 
     patches = [
-        # _appmgrProcessStartProcess error & success paths + appmgr_system suspend path:
-        # SceSysrootForDriver_421EFC96 returns ENOTSUP (0x80010030) on CEX without deci4p_sdbgp,
-        # triggering SCE_PANIC when launchOrigin==2 (sceAppMgrLaunchAppForDebugger).
-        # Stub all 3 call sites to `movs r0, #0; nop`.
-        (0x810012d8, bytes.fromhex("26f0f6ec"), assemble_thumb("movs r0, #0; nop", 0x810012d8)),
-        (0x810013ce, bytes.fromhex("26f07cec"), assemble_thumb("movs r0, #0; nop", 0x810013ce)),
-        (0x8100a2de, bytes.fromhex("1df0f4ec"), assemble_thumb("movs r0, #0; nop", 0x8100a2de)),
-        # appmgrProcessCreateGame: beq.n 0x81001f04 -> b.n 0x81001f04 (skip sceKernelGrowBudget)
-        (0x81001eee, bytes.fromhex("09d0"), assemble_thumb("b.n target", 0x81001eee, {"target": 0x81001f04 | 1})),
-        # appmgrIsValidTitleId: accept any 9-char alphanumeric / '_' / '-' homebrew Title ID
-        (0x8101828c, title_id_orig, title_id_patch),
-        # appmgrMountProcessContent: allow non-PFS homebrew on ux0: (skip APPMGR_ERROR_NON_PFS_UX0)
-        (0x8101f438, bytes.fromhex("00f02886"), assemble_thumb("nop; nop", 0x8101f438)),
-        # appmgrMountProcessContent: skip FIOS2 drive-blacklist overlays so homebrew can access ux0:data/
-        (0x8101f7bc, bytes.fromhex("f3d1"), assemble_thumb("b.n target", 0x8101f7bc, {"target": 0x8101f7a6 | 1})),
+        (c["sr1"][0], bytes.fromhex(c["sr1"][1]), assemble_thumb("movs r0, #0; nop", c["sr1"][0])),
+        (c["sr2"][0], bytes.fromhex(c["sr2"][1]), assemble_thumb("movs r0, #0; nop", c["sr2"][0])),
+        (c["sr3"][0], bytes.fromhex(c["sr3"][1]), assemble_thumb("movs r0, #0; nop", c["sr3"][0])),
+        (c["grow"],   bytes.fromhex("09d0"), assemble_thumb("b.n target", c["grow"], {"target": c["grow_dst"] | 1})),
+        (c["tid"],    title_id_orig, title_id_patch),
+        (c["fios"],   bytes.fromhex("f3d1"), assemble_thumb("b.n target", c["fios"], {"target": c["fios_dst"] | 1})),
     ]
+    if c["non_pfs"] is not None:
+        np_va, np_orig = c["non_pfs"]
+        patches.append((np_va, bytes.fromhex(np_orig), assemble_thumb("nop; nop", np_va)))
+
     check_no_reloc_overlap("appmgr.elf", relocs, seg0_va, patches)
     patch_bytes_checked(buf, seg0_off, seg0_va, patches, "appmgr.elf")
 
     elf_out = os.path.join(OUT_DIR, "appmgr.elf")
     skprx_out = os.path.join(OUT_DIR, "appmgr.skprx")
     open(elf_out, "wb").write(buf)
-    pack_fself(elf_out, skprx_out, os.path.join(FW_DIR, "fs/os0/kd/bootimage.skprx"))
+    pack_fself(elf_out, skprx_out, fw_path("fs/os0/kd/bootimage.skprx"))
 
     for va, _, _ in patches[:3]:
         print(disasm_thumb(buf[seg0_off + (va - seg0_va):seg0_off + (va - seg0_va) + 12], va))
-    print(disasm_thumb(buf[seg0_off + 0x1eea:seg0_off + 0x1f08], 0x81001eea))
-    print(disasm_thumb(buf[seg0_off + 0x1f42c:seg0_off + 0x1f444], 0x8101f42c))
+    print(disasm_thumb(buf[seg0_off + (c["grow"] - seg0_va) - 4:seg0_off + (c["grow"] - seg0_va) + 26], c["grow"] - 4))
     print(f"  -> wrote {skprx_out} ({os.path.getsize(skprx_out)} bytes)")
     return skprx_out
 
@@ -1418,7 +1505,7 @@ def main():
             ("os0:kd/processmgr.skprx",  processmgr_venezia_net),
         ],
     )
-    print("\nALL 3.65-CEX BINARY PATCHES VERIFIED AND PACKED SUCCESSFULLY!")
+    print(f"\nALL {CFG['label']} BINARY PATCHES VERIFIED AND PACKED SUCCESSFULLY!")
 
 
 if __name__ == "__main__":

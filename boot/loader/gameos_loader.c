@@ -15,13 +15,26 @@
 #include "../../include/gameos_shared.h"
 #include "../../build/trampoline_bin.h"
 
-#define GAMEOS_LOADER_VERSION			0x00010100u
+#define GAMEOS_LOADER_VERSION			0x00010200u
 
 /* kernel thread access level & FATFS class-0 RW mode (user + kernel RW) */
 #define KERNEL_ACCESS_LEVEL				0x80
 #define BOOT_CFG_OPEN_MODE				0x186
 #define BOOT_CFG_PATH_MAX				256u
+#define FW_TARGET_BUF_MAX				16u
 #define ASCII_PRINTABLE_MIN				0x20u
+
+/* SceSysmem module fingerprints for unspoofable CEX identification */
+#define SYSMEM_NID_360_CEX				0x3380B323u
+#define SYSMEM_NID_365_CEX				0x4DC73B57u
+#define SYSMEM_NID_368_CEX				0x508C7182u
+#define SYSMEM_NID_374_CEX				0xDCF937EFu
+#define GAMEOS_FW_368					0x03680000u
+#define GAMEOS_FW_374					0x03740000u
+
+/* SceKblParam real firmware offset (written by second_loader, never spoofed) */
+#define KBL_OFF_CURRENT_FW_VERSION		0x04u
+#define FW_MAJOR_MINOR_MASK				0xFFFF0000u
 
 /* SceSysconForDriver hook NIDs and scratchpad offset */
 #define NID_LIB_SYSCON_DRIVER			0x60A35F64u
@@ -127,6 +140,68 @@ static int kernel_file_exists(const char *path)
 		return 0;
 
 	return (st.st_size > 0) ? 1 : 0;
+}
+
+static uint32_t detect_real_fw_kernel(void)
+{
+	tai_module_info_t mod;
+	memset(&mod, 0, sizeof(mod));
+	mod.size = sizeof(mod);
+
+	if (taiGetModuleInfoForKernel(KERNEL_PID, "SceSysmem", &mod) >= 0) {
+		if (mod.module_nid == SYSMEM_NID_360_CEX)
+			return GAMEOS_FW_360;
+		if (mod.module_nid == SYSMEM_NID_365_CEX)
+			return GAMEOS_FW_365;
+		if (mod.module_nid == SYSMEM_NID_368_CEX)
+			return GAMEOS_FW_368;
+		if (mod.module_nid == SYSMEM_NID_374_CEX)
+			return GAMEOS_FW_374;
+	}
+
+	const uint8_t *kbl = (const uint8_t *)ksceKernelSysrootGetKblParam();
+	if (!kbl)
+		return GAMEOS_FW_UNKNOWN;
+
+	return *(const uint32_t *)(kbl + KBL_OFF_CURRENT_FW_VERSION);
+}
+
+static int installed_fw_matches_host(void)
+{
+	uint32_t host_fw = detect_real_fw_kernel();
+	uint32_t host_mm = host_fw & FW_MAJOR_MINOR_MASK;
+
+	if (host_mm != (GAMEOS_FW_360 & FW_MAJOR_MINOR_MASK) &&
+	    host_mm != (GAMEOS_FW_365 & FW_MAJOR_MINOR_MASK))
+		return GAMEOS_ERR_UNSUPPORTED_FW;
+
+	SceUID fd = ksceIoOpen(GAMEOS_FW_TARGET_PATH, SCE_O_RDONLY, 0);
+	if (fd < 0) {
+		/* legacy v1.0.x installs had no .fw_target and were 3.65-only */
+		return (host_mm == (GAMEOS_FW_365 & FW_MAJOR_MINOR_MASK))
+			? GAMEOS_OK
+			: GAMEOS_ERR_FW_MISMATCH;
+	}
+
+	char buf[FW_TARGET_BUF_MAX];
+	memset(buf, 0, sizeof(buf));
+	int rd = ksceIoRead(fd, buf, sizeof(buf) - 1u);
+	ksceIoClose(fd);
+
+	if (rd < 4)
+		return GAMEOS_ERR_FW_MISMATCH;
+
+	if (memcmp(buf, "3.60", 4) == 0)
+		return (host_mm == (GAMEOS_FW_360 & FW_MAJOR_MINOR_MASK))
+			? GAMEOS_OK
+			: GAMEOS_ERR_FW_MISMATCH;
+
+	if (memcmp(buf, "3.65", 4) == 0)
+		return (host_mm == (GAMEOS_FW_365 & FW_MAJOR_MINOR_MASK))
+			? GAMEOS_OK
+			: GAMEOS_ERR_FW_MISMATCH;
+
+	return GAMEOS_ERR_FW_MISMATCH;
 }
 
 static int read_entire_file(const char *path, void *dst, uint32_t max_size, uint32_t *out_size)
@@ -252,6 +327,10 @@ static int stage_boot_payload(const GameosBootRequest *req, uintptr_t *out_monit
 	if (trampoline_bin_len > TRAMPOLINE_MAX_SIZE)
 		return GAMEOS_ERR_TRAMPOLINE_SIZE;
 
+	int fw_ok = installed_fw_matches_host();
+	if (fw_ok < 0)
+		return fw_ok;
+
 	release_stage_buf();
 
 	/* allocate 2 MiB PhyCont and align up to 1 MiB so the staging window fits one L1 section */
@@ -344,6 +423,9 @@ static int check_profile_installed_kernel(uint32_t profile)
 		"ur0:gameos/us/libshellsvc.suprx",
 	};
 
+	if (installed_fw_matches_host() < 0)
+		return 0;
+
 	const LoaderProfileFiles *pf = &s_profile_files[profile];
 
 	if (!kernel_file_exists(pf->nsbl_path) ||
@@ -377,6 +459,26 @@ int gameosLoaderGetStatus(uint32_t *out_version)
 	EXIT_SYSCALL(state);
 
 	return GAMEOS_OK;
+}
+
+int gameosLoaderGetRealFwVersion(uint32_t *out_fw)
+{
+	uint32_t state;
+
+	ENTER_SYSCALL(state);
+	int prev_perm   = ksceKernelSetPermission(KERNEL_ACCESS_LEVEL);
+	SceUID prev_pid = ksceKernelSetProcessIdToTLS(KERNEL_PID);
+
+	uint32_t fw = detect_real_fw_kernel();
+
+	ksceKernelSetProcessIdToTLS(prev_pid);
+	ksceKernelSetPermission(prev_perm);
+
+	if (out_fw)
+		ksceKernelCopyToUser(out_fw, &fw, sizeof(fw));
+	EXIT_SYSCALL(state);
+
+	return (fw != GAMEOS_FW_UNKNOWN) ? GAMEOS_OK : GAMEOS_ERR_NO_KBL_PARAM;
 }
 
 int gameosLoaderCheckProfile(uint32_t profile)
