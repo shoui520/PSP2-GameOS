@@ -78,6 +78,9 @@ _Static_assert(sizeof(GameosMountPoint) == 0x38, "GameosMountPoint size");
 #define GAMEOS_IOFILEMGR_UX0_INT_DATA_OFF	0x1D898u
 #define GAMEOS_IOFILEMGR_UMA0_DATA_OFF		0x1DA7Cu
 
+/* 3.65-CEX SceGpuEs4 seg1 processMemoryContexts head offset */
+#define GAMEOS_GPU_ES4_PROC_CTX_LIST_OFF	0x1030u
+
 typedef struct GameosKernelProcessOpt {
 	uint32_t size;
 	uint32_t flags;
@@ -246,6 +249,7 @@ uint32_t gameosPowerGetDisplayMaxBrightness(void);
 
 int      gameosGetSystemInfo(GameosKernelSystemInfo *info);
 uint64_t gameosGetSystemTimeWide(void);
+SceUID   gameosGetProcessId(void);
 int      gameosGetThreadDebugRegs(SceUID threadId, GameosThreadDebugRegs *regs);
 int      gameosGetThreadInfoForDebugger(SceUID threadId, uint32_t flags, GameosThreadInfoForDebugger *info);
 int      gameosIsThreadDebugSuspended(SceUID threadId);

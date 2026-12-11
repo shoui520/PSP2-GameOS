@@ -196,6 +196,20 @@ Under the stock rotation, a contiguous physical allocation crossing `PA 0x26FFFF
 
 `SceGpuEs4` sizes its SGX543 MMU page-table pools during driver initialization from the active physical partitions configured by `SceProcessmgr`, allowing `sceGxmMapMemory()` across the full 368 MiB uncached `USER_RW_UNCACHE` window (direct `SSX_MainXB_TA_LPDDR0`, PTE `0x000`), the full profile cached `USER_RW` partition (up to 482 MiB, ACP-coherent `SSX_MainXB_TA_ACP`, PTE `0x7E0`), and the entire 128 MiB linear CDRAM partition.
 
+### 3.4 ARMv7 16 MiB Supersections & SGX543 Variable Pages
+
+Stock `SceSysmem` (`L1PageTableMap()` / `sceKernelMMUMapSupersections()`) and `SceGpuEs4` (`sceGpuMmuSelectPageTableSize()`) implement hardware support for ARMv7 16 MiB Supersections (`MMU_L1_SUPERSECTION`, `domain == 0`) and SGX543 4 MiB variable GPU pages (`pageShift = 22`, PDE flags `0xB`, `entryCount = 1`, 16-byte page table per 4 MiB PDE instead of 1,024 × 4 KiB PTEs / 4 KiB page table), contingent on simultaneous VA and PA alignment at 16 MiB and 4 MiB boundaries. On stock firmware, `PartitionAllocMemBlockCoreByCommandRaw()` clamps default VA alignment to `1 MiB`, `PhyMemPartAllocPhyPage1MCoreAssertRaw2()` allocates at `1 MiB` alignment from the non-16 MiB-aligned low end (`0x41E00000` / `0x43700000`), 1 MiB buddy refills carve from the high end (`0x13`), and `PhyMemPartCdramAlloc()` requests `align = 0`.
+
+GameOS appends `tools/caves/sysmem_cave.S` (`0x8102F280`, 654 B in `SceSysmem` segment-0 slack) and patches four sites in `SceSysmem` with transparent `16 MiB → 4 MiB → 1 MiB` fallback:
+
+| Mechanism | Site(s) | Behavior |
+| --- | --- | --- |
+| VA alignment promotion (`cave_va_alloc`) | `0x8100BB12` | Wraps `PartitionAllocMemBlockInListByCommandRaw()`. For `domain == 0` (`[part + 0x50] == 0`) allocations lacking `ATTR_HAS_ALIGNMENT` (`0x4`) and `ATTR_NO_ALIGN` (`0x100000`), attempts `16 MiB` (`size >= 16 MiB`), then `4 MiB` (`size >= 4 MiB`), then `orig_align`. |
+| Physical alignment & top-down carving (`cave_phy_alloc`) | `0x8100E0F4`, `0x8100E0A6` | Switches 1 MiB buddy refills (`0x8100E0A6`: `0x13 → 0x11`) to allocate from the low end upward, keeping the 512 MiB-aligned physical top (`0x60000000` downward) intact. For exact 1 MiB-multiple requests `>= 4 MiB` with `(flags & 0x30) != 0x20`, walks `PhyMemPart->freeList` high-to-low for a `16 MiB`-aligned (`size >= 16 MiB`) or `4 MiB`-aligned contiguous run, handles exact/top/bottom/interior 3-way splits, and falls back to stock `PhyMemPartAllocPhyPage1MCoreAssertRaw2()` under fragmentation. |
+| CDRAM alignment promotion (`cave_cdram_alloc`) | `0x8100B8C2` | Wraps `PhyMemPartCdramAlloc()`. When `align == 0` and `size >= 4 MiB`, attempts `PhyMemLowAlloc` at `16 MiB` (`size >= 16 MiB`), then `4 MiB`, then `0`, aligning both physical CDRAM and linear user VA (`PA + 0x40000000`). |
+
+No `SceGpuEs4` binary patches are required: once `SceSysmem` delivers 4 MiB / 16 MiB aligned VA and PA blocks across `USER_RW`, `USER_RW_UNCACHE`, and `USER_CDRAM_RW`, `SceSysmem` emits 16 MiB ARMv7 Supersection L1 descriptors (`PAR[1] == 1`) and `SceGpuEs4` promotes mapped 4 MiB GPU PDEs to `pageShift = 22` automatically.
+
 ---
 
 ## 4. Binary Patcher
@@ -205,7 +219,7 @@ Under the stock rotation, a contiguous physical allocation crossing `PA 0x26FFFF
 `tools/patch_365.py` transforms unmodified 3.650.011-CEX ELFs from `$FW_DIR` and packs uncompressed fSELFs via `mkfself.py --like <stock.skprx|stock.suprx> --no-compress`:
 1. **Byte verification (`patch_bytes_checked`):** Compares every target slice against expected 3.650.011-CEX bytes before overwriting.
 2. **Relocation collision check (`decode_sce_reloc_offsets` / `check_no_reloc_overlap`):** Decodes all compressed `PT_SCE_RELA` (`p_type == 0x60000000`, forms `0..9`) records and asserts zero overlap between patched ranges and any 4-byte relocation entry in segment 0.
-3. **Segment-0 cave appending (`append_seg0_cave`):** Links position-independent Thumb-2 caves (`authmgr_cave.S`, `sdif_cave.S`, `processmgr_cave.S`, `power_cave.S`, `net_ps_cave.S`, `sysmodule_net_cave.S`, `libnetctl_cave.S`) into the virtual alignment gap between `PT_LOAD[0]` end and `PT_LOAD[1]` start, updates `PT_LOAD[0]` `p_filesz`/`p_memsz`, and shifts subsequent program header file offsets by 64-byte-aligned deltas.
+3. **Segment-0 cave appending (`append_seg0_cave`):** Links position-independent Thumb-2 caves (`sysmem_cave.S`, `authmgr_cave.S`, `sdif_cave.S`, `processmgr_cave.S`, `power_cave.S`, `net_ps_cave.S`, `sysmodule_net_cave.S`, `libnetctl_cave.S`) into the virtual alignment gap between `PT_LOAD[0]` end and `PT_LOAD[1]` start, updates `PT_LOAD[0]` `p_filesz`/`p_memsz`, and shifts subsequent program header file offsets by 64-byte-aligned deltas.
 4. **Relocation injection (`append_sce_relocs_form0`):** Appends 12-byte `form=0` `R_ARM_ABS32` (`type1 = 2`) records to `PT_SCE_RELA`, adjusts subsequent segment file offsets, and re-decodes the full `PT_SCE_RELA` stream to verify ASLR pointers embedded inside caves (used for `SceLibNetCtl`).
 
 `tools/check_nids_365.py` parses `SceModuleExports` from `$FW_DIR/elf/os0/kd/*.elf` and audits every `(libnid, nid)` import in all built kernel and user binaries.
@@ -216,7 +230,7 @@ Under the stock rotation, a contiguous physical allocation crossing `PA 0x26FFFF
 | --- | --- | --- |
 | `NSKBL` (`nsbl.bin`, `nsbl_net.bin`) | `0x510010EE`, `0x510017D4`, `0x510018A8`, `0x510018E0`, `0x51001900`, `0x51016EA4`, `0x51016F94`, `0x51016FD0` | `bl`/`b.w` hooks into `nsbl_hooks.bin` vector table at `0x51200000`. |
 | `NSKBL` (`nsbl.bin`, `nsbl_net.bin`) | `0x5100D036`, `0x5100D1BE`, `0x5100D1C2` | `mov.w fp, #0x1800000` (24 MiB KD in `nsbl.bin`) or `#0x1A00000` (26 MiB KD in `nsbl_net.bin`). |
-| `SceSysmem` | `0x8100A806`, `0x8100A816`, `0x8100B904`, `0x8100BAFC`, `0x8100BB90`, `0x8100BBE6`, `0x81028A48`, `0x81028A8C` | Linear CDRAM VA↔PA bijection (`±0x40000000` user, identity kernel) and `s_userPartitions[]` expansion of `SceKernelUserUncache` to `0x69000000..0x7FFFFFFF` (368 MiB) by shrinking `SceKernelUserCDialogNC` in place to `0x68000000..0x68FFFFFF` (16 MiB, 16 MiB-aligned for `TinyPartitionInitRaw`) inside SGX543 Heap 20 (`0x68000000..0x7FFFFFFF`). |
+| `SceSysmem` | `0x8100A806`, `0x8100A816`, `0x8100B8C2`, `0x8100B904`, `0x8100BAFC`, `0x8100BB12`, `0x8100BB90`, `0x8100BBE6`, `0x8100E0A6`, `0x8100E0F4`, `0x81028A48`, `0x81028A8C` + cave `0x8102F280` (`sysmem_cave.S`) | Linear CDRAM VA↔PA bijection (`±0x40000000` user, identity kernel); `s_userPartitions[]` expansion of `SceKernelUserUncache` to `0x69000000..0x7FFFFFFF` (368 MiB) by shrinking `SceKernelUserCDialogNC` in place to `0x68000000..0x68FFFFFF` (16 MiB, 16 MiB-aligned for `TinyPartitionInitRaw`) inside SGX543 Heap 20 (`0x68000000..0x7FFFFFFF`); low-end 1 MiB buddy refills (`0x8100E0A6`: `0x13 → 0x11`) and `sysmem_cave.S` (`cave_va_alloc`, `cave_phy_alloc`, `cave_cdram_alloc`) promoting `>= 4 MiB` / `>= 16 MiB` `domain == 0` and CDRAM allocations to 4 MiB / 16 MiB VA+PA alignment for ARMv7 16 MiB Supersections and SGX543 4 MiB variable GPU pages with 1 MiB fallback. |
 | `SceSblACMgr` | `0x8100284C`..`0x81002853` | Sets `fatfsUserPermissions[6..7]` from `{0x0, 0x0}` to `{0x1, 0x1}` (`VFS_AC_MODE_READ`), permitting `0x10`/`0x20` user threads to stat, read, and load system-attribute FAT files (such as `ur0:data/libshacccg.suprx`) while preserving write denial. |
 | `SceSdif` | `0x81003E7C` + cave `0x8100BCE0` (`sdif_cave.S`) | Hooks `sceMmcReadSector`. When `part->contextGlobal->port.index == 0` (`+0x2420`) and `sector == 0`, reads/copies Enso's real SCE MBR from sector 1 if `"Sony Computer En"` matches; falls back to sector 0 otherwise. |
 | `SceSdstor` | `0x810012FC`, `0x8100249E`, `0x81002946` | NOPs branches gated on `SceSysrootForDriver_55392965()` / `SceSysrootForDriver_F804F761()` so GameCard port 1 initializes standard SD/SDHC/SDXC media (SD2Vita) via `SceSdifForDriver_C1271539`. |
@@ -253,9 +267,9 @@ Under the stock rotation, a contiguous physical allocation crossing `PA 0x26FFFF
 
 Omitted modules: `SceShell`, `SceCommonDialog`, `SceNetPs` *(replaced by `GameosNetPsStub` in Default/Venezia; loaded in Networking profiles)*, `SceWlanBt`, `SceBt`, `SceCamera`, `SceAudioin`, `SceHid`, `SceCompat`, `SceCoredump`, `SceGps`, `SceUdcd`/`SceUsbd`/`SceUsb*`.
 
-### 5.2 Static Import Stubs, Coredump Bridge & Runtime Syscall
+### 5.2 Static Import Stubs, Coredump Bridge & Runtime Syscalls
 
-`kernel/stubs/gameos_stubs.c` is loaded first in `config/psp2config.txt` and `config/psp2cfg_n.txt`, importing `SceSysrootForDriver` (`0x2ED7F97A`: `0xDD473B05`, `0x400B9793`, `0x9DCD0894`) to install `SceCoredump`'s `SceSysroot` callbacks (`coredumpTrigger`, `coredumpCancel`, and a return-0 `coredumpAddThread`) and `SceSysmemForDriver::ksceKernelMemcpyKernelToUser` (`0x6D88EF8A`) for `SceUdcd` output-buffer clearing. It exports kernel driver stubs across six omitted driver libraries (resolving static imports of `SceAppMgr`, `SceAVConfig`, and `SceVshBridge`), ten user syscall stub libraries (`208` exact `3.650.011-CEX` NIDs) preventing unlinked `0x00000000` prefetch aborts across omitted hardware drivers and enabling `ScePaf` loading (`SceBt` non-weak import), `GameosStubsForKernel` (`0x474D5354`), and `GameosRuntime` (`0x474D5254`):
+`kernel/stubs/gameos_stubs.c` is loaded first in `config/psp2config.txt` and `config/psp2cfg_n.txt`, importing `SceSysrootForDriver` (`0x2ED7F97A`: `0xDD473B05`, `0x400B9793`, `0x9DCD0894`) to install `SceCoredump`'s `SceSysroot` callbacks (`coredumpTrigger`, `coredumpCancel`, and a return-0 `coredumpAddThread`), `SceSysmemForDriver::ksceKernelMemcpyKernelToUser` (`0x6D88EF8A`) for `SceUdcd` output-buffer clearing and syscall struct copy-out, `SceThreadmgrForDriver` (`0x9DCB4B7A` `ksceKernelGetProcessId`), and `SceModulemgrForKernel` (`SceGpuEs4` `seg1` lookup). It exports kernel driver stubs across six omitted driver libraries (resolving static imports of `SceAppMgr`, `SceAVConfig`, and `SceVshBridge`), ten user syscall stub libraries (`208` exact `3.650.011-CEX` NIDs) preventing unlinked `0x00000000` prefetch aborts across omitted hardware drivers and enabling `ScePaf` loading (`SceBt` non-weak import), `GameosStubsForKernel` (`0x474D5354`), and `GameosRuntime` (`0x474D5254`):
 
 | Library | LibNID | Exported Functions | Notes |
 | --- | --- | ---: | --- |
@@ -276,7 +290,7 @@ Omitted modules: `SceShell`, `SceCommonDialog`, `SceNetPs` *(replaced by `Gameos
 | `SceUsbstorVStor` *(syscall)* | `0x17F294B9` | 4 | Return `SCE_ERROR_ERRNO_ENODEV` (`0x80010013`) |
 | `SceWlan` *(syscall)* | `0x22821EA3` | 5 | Return `SCE_ERROR_ERRNO_ENODEV` (`0x80010013`) |
 | `GameosStubsForKernel` | `0x474D5354` | 1 | `gameosStubsRegisterCrashHandler` (`0x1A2B3C4D`) |
-| `GameosRuntime` *(syscall)* | `0x474D5254` | 1 | `gameosRuntimeGetVersion` (`0x474D5201`), returns `GAMEOS_RUNTIME_VERSION` (`0x00010000`) |
+| `GameosRuntime` *(syscall)* | `0x474D5254` | 2 | `gameosRuntimeGetVersion` (`0x474D5201`, returns `GAMEOS_RUNTIME_VERSION` `0x00010000`) and `gameosRuntimeInspectMapping` (`0x474D5202`, translates a caller VA via IRQ-masked `DACR_ALL_CLIENT` `ATS1CUR → PAR` and reads the caller's live `SceGpuEs4` `processMemoryContexts` PDE/`GpuPageTable` `pageShift` and `entryCount`) |
 
 On non-networking profiles (`config/psp2config.txt`), `kernel/net_ps_stub/net_ps_stub.c` (`GameosNetPsStub`, `ur0:gameos/kd/net_ps_stub.skprx`) additionally exports `SceNetPsForSyscalls` (`0x2CBED2C6`, 34 syscalls) returning `-50` (`-SCE_NET_ENETDOWN`). `SceNet` (`libnet.suprx`) and dependent sysmodules (`HTTP`, `HTTPS`, `SSL`, `PspnetAdhoc`) link and load cleanly without `SceNetPs`, translating `-50` into `SCE_NET_ERROR_ENETDOWN` (`0x80410132`) instead of leaving `SceNet` stubs unlinked (`0x00000000`).
 
@@ -340,13 +354,14 @@ During installation, `apps/manager/payload_sync.cpp` clones `ur0:tai/taihen.skpr
 
 ### 7.2 Memory Test
 
-`apps/memtest/main.c` (`ux0:app/GMOS00000/memtest.self`) validates the memory map and SGX543 MMU on hardware across six stages:
+`apps/memtest/main.c` (`ux0:app/GMOS00000/memtest.self`) validates the memory map, Cortex-A9 L1 supersections, and SGX543 MMU on hardware across seven stages:
 1. **Simultaneous LPDDR2 Main RAM:** Allocates all available `USER_RW` (16 MiB + 1 MiB chunks), writes unique per-block Weyl sequences (`x ^= x >> 16; x += 0x9E3779B9`) across every 32-bit word, verifies and bit-inverts in place, and verifies the inverted readback.
 2. **Simultaneous CDRAM:** With all LPDDR2 blocks held, allocates all remaining `USER_CDRAM_RW` (4 MiB + 1 MiB chunks, totaling 128 MiB with GXM's 16 MiB parameter buffer and 4 MiB framebuffers) and runs full word-for-word write and verify passes.
 3. **SGX543 DMA round-trip:** Maps the highest 16 MiB LPDDR2 block and highest 4 MiB CDRAM block via `sceGxmMapMemory()`, fills both destinations with poison patterns (`0xDEADBEEF`, `0xCAFEBABE`), executes two 1024×1024 `RAW32` `sceGxmTransferCopy` transfers (`Hi-Main → Hi-CDRAM → Hi-Main`), and verifies every word of both destinations.
 4. **PhyCont:** Frees LPDDR2/CDRAM pools, allocates all `USER_MAIN_PHYCONT_RW`, and executes write, verify+invert, and complement-verify passes.
 5. **Single-block contiguity:** Allocates and verifies the maximum single contiguous `USER_RW` block (`>= 440 MiB` on Default) and a single 96 MiB linear `USER_CDRAM_RW` block spanning the legacy `0x27000000`/`0x67000000` boundary, including `sceGxmMapMemory()` over the full 96 MiB.
 6. **Expanded uncached GPU arena (`USER_RW_UNCACHE`):** Allocates `>= 340 MiB` across `SceKernelUserUncache` (`0x69000000..0x7FFFFFFF`), verifies lowest VA in `[0x69000000, 0x70000000)` in the reclaimed window, maps all blocks simultaneously via `sceGxmMapMemory()`, performs 100% write + readback verification, and executes a 4 MiB SGX543 `sceGxmTransferCopy` round-trip from the reclaimed `0x69xxxxxx` block through CDRAM.
+7. **Hardware MMU superpages & TLB latency:** Invokes `GameosRuntime::gameosRuntimeInspectMapping` (`0x474D5202`) across the Stage 5 single Main block, Stage 5 96 MiB CDRAM block, and Stage 6 uncached GPU blocks to verify ARMv7 16 MiB Supersections (`PAR[1] == 1`) and `SceGpuEs4` 4 MiB GPU PDEs (`pageShift == 22`, PDE flags `0xB`, `entryCount == 1`), and executes a 384 MiB L1D-resident strided pointer-chase (`384 × 1 MiB` stride, 12 KiB working set) measuring per-access micro-TLB latency.
 
 ### 7.3 GameOS SDK
 
@@ -358,7 +373,7 @@ During installation, `apps/manager/payload_sync.cpp` clones `ur0:tai/taihen.skpr
 
 ## 8. Constraints & Compatibility
 
-- **Firmware pinning:** All VA/file-offset patches, `SceIofilemgr` `seg0` offsets, `SceAVConfig` offsets, and kernel NIDs target **3.650.011-CEX (`0x03650011`)**.
+- **Firmware pinning:** All VA/file-offset patches, `SceIofilemgr` `seg0` offsets, `SceAVConfig` offsets, `SceGpuEs4` `seg1 + 0x1030` (`processMemoryContexts`) offset, and kernel NIDs target **3.650.011-CEX (`0x03650011`)**.
 - **Power management:** Standby is disabled; `POWER` triggers cold reset to stock Enso.
 - **Omitted services:** `SceShell`, `SceCommonDialog`, `SceWlanBt`, `SceBt`, `SceCamera`, `SceAudioIn`, `SceHid`, `SceCompat`, `SceUdcd`, `SceMtpIf`, `SceUsbServ`, and `SceUsbstorVStor` are omitted; their user syscall libraries are stubbed by `GameosStubs` (`SCE_ERROR_ERRNO_ENODEV`) and `SceShellSvc` returns a disconnected `IPMI::ClientImpl` so callers receive clean errors instead of crashing. On non-networking profiles, `GameosNetPsStub` stubs `SceNetPsForSyscalls` with `-SCE_NET_ENETDOWN` so `SceNet`/`SceLibNetCtl` load cleanly offline; applications requiring an active loopback/BSD socket stack (`lo0 = 127.0.0.1`) should boot with `GAMEOS_PROFILE_NETWORK` or `GAMEOS_PROFILE_VENEZIA_NETWORK`. Applications requiring hardware video decode (`SceAvcodec` / Venezia) should boot with `GAMEOS_PROFILE_VENEZIA` or `GAMEOS_PROFILE_VENEZIA_NETWORK`.
 - **Application allocators:**

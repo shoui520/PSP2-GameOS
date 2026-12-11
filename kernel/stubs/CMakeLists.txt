@@ -21,6 +21,8 @@ add_executable(gameos_stubs gameos_stubs.c)
 target_link_libraries(gameos_stubs
   ${GAMEOS_BUILD_DIR}/stubs_365/libSceSysrootForDriver_365_stub.a
   ${GAMEOS_BUILD_DIR}/stubs_365/libSceSysmemForDriver_365_stub.a
+  ${GAMEOS_BUILD_DIR}/stubs_365/libSceModulemgrForKernel_365_stub.a
+  ${GAMEOS_BUILD_DIR}/stubs_365/libSceThreadmgrForDriver_365_stub.a
 )
 
 set(VITA_ELF_CREATE_FLAGS "-n")

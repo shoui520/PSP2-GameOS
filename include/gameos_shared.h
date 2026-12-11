@@ -62,6 +62,24 @@ typedef struct GameosOverlayTable {
 #define GAMEOS_BOOT_MODE_DEFAULT	1u
 #define GAMEOS_RUNTIME_VERSION		0x00010000u
 
+/* hardware MMU + SGX543 page-directory inspection result */
+typedef struct GameosMappingInfo {
+	uint32_t size;				/* sizeof(GameosMappingInfo) */
+	uint32_t pa;				/* Cortex-A9 ATS1CUR physical address (0 on fault) */
+	uint32_t cpu_par;			/* raw ARMv7 PAR register */
+	uint32_t cpu_supersection;	/* 1 if PAR[1] (16 MiB Supersection), else 0 */
+	uint32_t gpu_pde;			/* raw SGX543 PDE at pageDirectory[va >> 22] */
+	uint32_t gpu_page_shift;	/* SGX543 GpuPageTable->pageShift (12=4K .. 22=4M) */
+	uint32_t gpu_pt_entries;	/* SGX543 GpuPageTable->entryCount (1024 .. 1) */
+	uint32_t reserved;
+} GameosMappingInfo;
+
+#ifdef __cplusplus
+static_assert(sizeof(GameosMappingInfo) == 0x20, "GameosMappingInfo size");
+#else
+_Static_assert(sizeof(GameosMappingInfo) == 0x20, "GameosMappingInfo size");
+#endif
+
 #ifndef GAMEOS_PROFILE_DEFINED
 #define GAMEOS_PROFILE_DEFINED
 

@@ -12,6 +12,9 @@
 #include <psp2/kernel/sysmem.h>
 
 #include "../../include/fb_ui.h"
+#include "../../include/gameos_shared.h"
+
+extern int gameosRuntimeInspectMapping(const void *va, GameosMappingInfo *out);
 
 #define REPORT_PATH				"ux0:data/gameos_memtest.txt"
 
@@ -30,6 +33,8 @@ enum {
 };
 
 #define ONE_MIB					(1u   * 1024u * 1024u)
+#define FOUR_MIB				(4u   * ONE_MIB)
+#define SIXTEEN_MIB				(16u  * ONE_MIB)
 #define MAIN_CHUNK_SZ			(16u  * ONE_MIB)
 #define CDRAM_CHUNK_SZ			(4u   * ONE_MIB)
 #define CDRAM_BIG_SZ			(96u  * ONE_MIB)
@@ -74,6 +79,22 @@ enum {
 #define PASS_SINGLE_MAIN_MIN_MB	440u
 #define PASS_CDRAM_MIN_MB		128u
 #define PASS_UNCACHE_MIN_MB		340u
+
+/* Weak syscall stub check & SGX543 4 MiB PDE constants */
+#define ARM_THUMB_BIT_MASK		((uintptr_t)1u)
+#define ARM_MOVW_R12_MASK		0xFFF0F000u
+#define ARM_MOVW_R12_OPCODE		0xE300C000u
+#define GPU_PAGE_SHIFT_4M		22u
+#define GPU_PDE_FLAG_MASK		0x0Fu
+#define GPU_PDE_FLAG_4M			0x0Bu
+
+/* 384 MiB L1-resident micro-TLB benchmark (384 x 1 MiB stride, 12 KiB total data) */
+#define TLB_BENCH_SLOTS			384u
+#define TLB_BENCH_SPAN_BYTES	(TLB_BENCH_SLOTS * ONE_MIB)
+#define TLB_BENCH_WARMUP_ITERS	4u
+#define TLB_BENCH_MEASURE_ITERS	10000u
+#define TLB_BENCH_SET_MASK		0xFFu
+#define TLB_BENCH_LINE_SHIFT	5u
 
 #define COL_BAR_BG				0xFF342A20u
 #define COL_BAR_FILL			0xFF58C848u
@@ -120,6 +141,18 @@ typedef struct BlockSlot {
 	uint32_t seed;
 } BlockSlot;
 
+typedef struct MappingSummary {
+	uint32_t cpu_super_cnt;
+	uint32_t cpu_super_total;
+	uint32_t gpu_4m_cnt;
+	uint32_t gpu_pde_total;
+	uint32_t sample_pa;
+	uint32_t sample_par;
+	uint32_t sample_gpu_pde;
+	uint32_t sample_gpu_shift;
+	uint32_t sample_gpu_entries;
+} MappingSummary;
+
 typedef struct TestResults {
 	int                         free_ret;
 	SceKernelFreeMemorySizeInfo free_before;
@@ -162,11 +195,14 @@ typedef struct TestResults {
 	uint32_t  single_main_w_mibs;
 	uint32_t  single_main_r_mibs;
 	ErrSample single_main_err;
+	MappingSummary single_main_map;
+	uint32_t  tlb_384m_ns_x10;
 
 	int       cd_big_alloc_ret;
 	int       cd_big_map_ret;
 	void     *cd_big_va;
 	ErrSample cd_big_err;
+	MappingSummary cd_big_map;
 
 	uint32_t  unc_mb;
 	int       unc_16m_cnt;
@@ -180,6 +216,7 @@ typedef struct TestResults {
 	uint32_t  unc_r_mibs;
 	ErrSample unc_err;
 	ErrSample unc_dma_err;
+	MappingSummary unc_map;
 
 	uint64_t  total_bytes_rw;
 	uint64_t  total_elapsed_us;
@@ -576,6 +613,96 @@ static uint32_t calc_mibs(uint64_t bytes, uint64_t elapsed_us)
 		return 0;
 
 	return (uint32_t)((bytes * 1000000ull) / (elapsed_us * (uint64_t)ONE_MIB));
+}
+
+static int is_weak_syscall_resolved(const void *fn_ptr)
+{
+	uintptr_t addr = (uintptr_t)fn_ptr & ~ARM_THUMB_BIT_MASK;
+	if (addr == 0)
+		return 0;
+
+	uint32_t insn = *(const volatile uint32_t *)addr;
+	return (insn & ARM_MOVW_R12_MASK) == ARM_MOVW_R12_OPCODE;
+}
+
+static int inspect_mapping(const void *va, GameosMappingInfo *out)
+{
+	memset(out, 0, sizeof(*out));
+	if (!is_weak_syscall_resolved((const void *)&gameosRuntimeInspectMapping))
+		return STATUS_NOT_RUN;
+
+	return gameosRuntimeInspectMapping(va, out);
+}
+
+static void inspect_range_pages(const void *base, uint32_t size, MappingSummary *sum)
+{
+	const uint8_t *p = (const uint8_t *)base;
+
+	for (uint32_t off = 0; off + FOUR_MIB <= size; off += FOUR_MIB) {
+		GameosMappingInfo mi;
+		if (inspect_mapping(p + off, &mi) < 0)
+			continue;
+
+		if (sum->gpu_pde_total == 0) {
+			sum->sample_pa          = mi.pa;
+			sum->sample_par         = mi.cpu_par;
+			sum->sample_gpu_pde     = mi.gpu_pde;
+			sum->sample_gpu_shift   = mi.gpu_page_shift;
+			sum->sample_gpu_entries = mi.gpu_pt_entries;
+		}
+
+		sum->gpu_pde_total++;
+		if (mi.gpu_page_shift == GPU_PAGE_SHIFT_4M &&
+		    (mi.gpu_pde & GPU_PDE_FLAG_MASK) == GPU_PDE_FLAG_4M &&
+		    mi.gpu_pt_entries == 1u) {
+			sum->gpu_4m_cnt++;
+		}
+
+		if ((off & (SIXTEEN_MIB - 1u)) == 0u && off + SIXTEEN_MIB <= size) {
+			sum->cpu_super_total++;
+			if (mi.cpu_supersection != 0u)
+				sum->cpu_super_cnt++;
+		}
+	}
+}
+
+/*
+ * Measures pure Cortex-A9 TLB latency across 384 distinct 1 MiB-spaced cache
+ * lines (12 KiB total working set, 100% resident in 32 KiB 4-way L1D cache):
+ *   - 1 MiB sections:       384 pages > 128-entry main TLB -> heavy TLB walks
+ *   - 16 MiB supersections: 24 supersections < 32-entry micro-TLB -> L1+uTLB hit
+ * Returns tenths of a nanosecond per access.
+ */
+static __attribute__((noinline)) uint32_t bench_tlb_384m(const void *base, uint32_t size_bytes)
+{
+	if (size_bytes < TLB_BENCH_SPAN_BYTES)
+		return 0;
+
+	const uint8_t *p   = (const uint8_t *)base;
+	uint32_t       acc = 0;
+
+	for (uint32_t it = 0; it < TLB_BENCH_WARMUP_ITERS; it++) {
+		for (uint32_t s = 0; s < TLB_BENCH_SLOTS; s++) {
+			uint32_t off = (s << 20) + ((s & TLB_BENCH_SET_MASK) << TLB_BENCH_LINE_SHIFT);
+			acc ^= *(const volatile uint32_t *)(p + off);
+		}
+	}
+
+	uint64_t t0 = sceKernelGetProcessTimeWide();
+	for (uint32_t it = 0; it < TLB_BENCH_MEASURE_ITERS; it++) {
+		for (uint32_t s = 0; s < TLB_BENCH_SLOTS; s++) {
+			uint32_t off = (s << 20) + ((s & TLB_BENCH_SET_MASK) << TLB_BENCH_LINE_SHIFT);
+			acc += *(const volatile uint32_t *)(p + off);
+		}
+	}
+	uint64_t elapsed_us = sceKernelGetProcessTimeWide() - t0;
+
+	__asm__ volatile("" : "+r"(acc) :: "memory");
+	if (elapsed_us == 0)
+		return 0;
+
+	uint64_t total_accesses = (uint64_t)TLB_BENCH_MEASURE_ITERS * (uint64_t)TLB_BENCH_SLOTS;
+	return (uint32_t)((elapsed_us * 10000ull) / total_accesses);
 }
 
 static uint32_t make_slot_seed(const void *base, uint32_t seed_base, int index, uint32_t salt)
@@ -1018,6 +1145,10 @@ static void test_contiguous_main(GxmState *gxm, uint32_t salt, TestResults *res)
 
 	res->single_main_w_mibs = calc_mibs(total_sz, write_us);
 	res->single_main_r_mibs = calc_mibs(total_sz, read_us);
+
+	inspect_range_pages(res->single_main_va, total_sz, &res->single_main_map);
+	res->tlb_384m_ns_x10 = bench_tlb_384m(res->single_main_va, total_sz);
+
 	sceKernelFreeMemBlock(uid);
 }
 
@@ -1064,8 +1195,10 @@ static void test_contiguous_cdram(GxmState *gxm, uint32_t salt, TestResults *res
 		res->cd_big_map_ret = sceGxmMapMemory(
 			res->cd_big_va, CDRAM_BIG_SZ,
 			SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE);
-		if (res->cd_big_map_ret == 0)
+		if (res->cd_big_map_ret == 0) {
+			inspect_range_pages(res->cd_big_va, CDRAM_BIG_SZ, &res->cd_big_map);
 			sceGxmUnmapMemory(res->cd_big_va);
+		}
 	}
 
 	sceKernelFreeMemBlock(uid);
@@ -1162,6 +1295,11 @@ static void test_uncache_arena(GxmState *gxm, uint32_t salt, TestResults *res)
 	}
 	res->unc_r_mibs = calc_mibs((uint64_t)res->unc_mb << 20, read_us);
 
+	if (gxm->initialized && res->unc_map_ret == 0) {
+		for (int i = 0; i < total; i++)
+			inspect_range_pages(blks[i].base, blks[i].size, &res->unc_map);
+	}
+
 	/* Prove SGX543 DMA operates directly on the lowest reclaimed 0x69xxxxxx uncached block */
 	if (gxm->initialized && res->unc_map_ret == 0) {
 		SceUID cd_uid = INVALID_UID;
@@ -1211,7 +1349,7 @@ static void write_memtest_report(const GxmState *gxm, int setup_ret, TestResults
 {
 	uint32_t rw_mib     = (uint32_t)(res->total_bytes_rw >> 20);
 	uint32_t sec_tenths = (uint32_t)(res->total_elapsed_us / 100000ull);
-	char report[3584];
+	char report[4096];
 
 	int rlen = snprintf(
 		report, sizeof(report),
@@ -1242,6 +1380,10 @@ static void write_memtest_report(const GxmState *gxm, int setup_ret, TestResults
 		"6. Expanded Uncached GPU Arena (368 MiB SceKernelUserUncache, 0x69000000..0x7FFFFFFF):\n"
 		"  Allocated    = %u MiB (%dx16M + %dx4M, lo=%p hi=%p, stop=0x%08x)\n"
 		"  SGX543       = mapAll=0x%x dma4M=0x%x | W=%u R=%u MiB/s | err=%u dma_err=%u\n\n"
+		"7. Hardware MMU Superpages (ARMv7 16 MiB Supersections + SGX543 4 MiB GPU Pages):\n"
+		"  Main Arena   = ARMv7 16M %u/%u (pa=0x%08x par=0x%08x) | TLB 384M=%u.%u ns/acc\n"
+		"  CDRAM 96 MiB = ARMv7 16M %u/%u (pa=0x%08x) | SGX 4M %u/%u (pde=0x%08x shift=%u ent=%u)\n"
+		"  Uncache 364M = ARMv7 16M %u/%u (pa=0x%08x) | SGX 4M %u/%u (pde=0x%08x shift=%u ent=%u)\n\n"
 		"libSceGxm:\n"
 		"  setup=0x%08x fb_alloc=0x%08x init=0x%08x ctx=0x%08x fb_map=0x%08x\n",
 		res->all_pass ? "PASS" : "PARTIAL / ERROR",
@@ -1270,6 +1412,17 @@ static void write_memtest_report(const GxmState *gxm, int setup_ret, TestResults
 		res->unc_mb, res->unc_16m_cnt, res->unc_4m_cnt, res->unc_lo_va, res->unc_hi_va, res->unc_stop_err,
 		res->unc_map_ret, res->unc_dma_ret, res->unc_w_mibs, res->unc_r_mibs,
 		res->unc_err.count, res->unc_dma_err.count,
+		res->single_main_map.cpu_super_cnt, res->single_main_map.cpu_super_total,
+		res->single_main_map.sample_pa, res->single_main_map.sample_par,
+		res->tlb_384m_ns_x10 / 10u, res->tlb_384m_ns_x10 % 10u,
+		res->cd_big_map.cpu_super_cnt, res->cd_big_map.cpu_super_total,
+		res->cd_big_map.sample_pa,
+		res->cd_big_map.gpu_4m_cnt, res->cd_big_map.gpu_pde_total,
+		res->cd_big_map.sample_gpu_pde, res->cd_big_map.sample_gpu_shift, res->cd_big_map.sample_gpu_entries,
+		res->unc_map.cpu_super_cnt, res->unc_map.cpu_super_total,
+		res->unc_map.sample_pa,
+		res->unc_map.gpu_4m_cnt, res->unc_map.gpu_pde_total,
+		res->unc_map.sample_gpu_pde, res->unc_map.sample_gpu_shift, res->unc_map.sample_gpu_entries,
 		setup_ret, gxm->fb_alloc_ret, gxm->gxm_init_ret, gxm->gxm_ctx_ret, gxm->gxm_fb_map_ret);
 
 	res->log_ok = write_report_file(REPORT_PATH, report, rlen);
@@ -1412,18 +1565,38 @@ static void draw_results(GxmState *gxm, const TestResults *res)
 	fb_printf(&gxm->fb, 24, y, gpu_ok ? COL_GREEN : COL_RED, 2,
 		"SGX543   : 4M HiMain->HiCD->HiMain %s (%u MB/s)",
 		gpu_ok ? "PASS" : "FAIL", res->gpu_mibs);
-	y += 32;
+	y += 30;
+
+	uint32_t super_col = (res->single_main_map.cpu_super_cnt > 0 &&
+	                      res->cd_big_map.cpu_super_cnt > 0 &&
+	                      res->unc_map.cpu_super_cnt > 0) ? COL_GREEN : COL_YELLOW;
+	uint32_t sgx4m_col = (res->cd_big_map.gpu_4m_cnt > 0 &&
+	                      res->unc_map.gpu_4m_cnt > 0) ? COL_GREEN : COL_YELLOW;
+
+	fb_printf(&gxm->fb, 24, y, super_col, 2,
+		"ARM 16M  : Main %u/%u CD %u/%u Unc %u/%u",
+		res->single_main_map.cpu_super_cnt, res->single_main_map.cpu_super_total,
+		res->cd_big_map.cpu_super_cnt, res->cd_big_map.cpu_super_total,
+		res->unc_map.cpu_super_cnt, res->unc_map.cpu_super_total);
+	y += 30;
+
+	fb_printf(&gxm->fb, 24, y, sgx4m_col, 2,
+		"SGX 4M   : CD %u/%u Unc %u/%u | TLB:%u.%uns",
+		res->cd_big_map.gpu_4m_cnt, res->cd_big_map.gpu_pde_total,
+		res->unc_map.gpu_4m_cnt, res->unc_map.gpu_pde_total,
+		res->tlb_384m_ns_x10 / 10u, res->tlb_384m_ns_x10 % 10u);
+	y += 30;
 
 	fb_printf(&gxm->fb, 24, y, res->total_errors == 0 ? COL_WHITE : COL_RED, 2,
 		"Verified : %u.%02u GiB (%u MiB) in %u.%us | Err:%u",
 		rw_mib / 1024u, ((rw_mib % 1024u) * 100u) / 1024u,
 		rw_mib, sec_tenths / 10u, sec_tenths % 10u, res->total_errors);
-	y += 30;
+	y += 28;
 
 	fb_printf(&gxm->fb, 24, y, COL_WHITE, 2,
 		"Combined : %u MiB Main+Phy + %u MiB CDRAM",
 		res->main_mb + res->phy_mb, res->cd_total_mb);
-	y += 30;
+	y += 28;
 
 	fb_printf(&gxm->fb, 24, y, res->log_ok ? COL_GRAY : COL_RED, 2,
 		"Report   : %s (%s)", REPORT_PATH, res->log_ok ? "SAVED" : "WRITE ERR");

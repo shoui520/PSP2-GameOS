@@ -88,6 +88,7 @@ GameosStubs:
       nid: 0x474D5254
       functions:
         - gameosRuntimeGetVersion: 0x474D5201
+        - gameosRuntimeInspectMapping: 0x474D5202
     SceAudioIn:
       syscall: true
       version: 1

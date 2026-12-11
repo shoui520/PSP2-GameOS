@@ -5,17 +5,60 @@
 #include <psp2kern/kernel/cpu.h>
 #include <psp2kern/kernel/modulemgr.h>
 
+#include "../../include/gameos_365_api.h"
 #include "../../include/gameos_coredump.h"
 #include "../../include/gameos_shared.h"
 
-/* 3.65-CEX SceSysmemForDriver::ksceKernelMemcpyKernelToUser (stubs_365.yml) */
-int gameosKernelCopyToUser(void *dst, const void *src, SceSize len);
-
 enum {
-	GAMEOS_STUBS_ERR_ENODEV       = (int)0x80010013,	/* SCE_ERROR_ERRNO_ENODEV */
+	GAMEOS_STUBS_ERR_ENODEV        = (int)0x80010013,	/* SCE_ERROR_ERRNO_ENODEV */
+	GAMEOS_STUBS_ERR_INVALID_ARG   = (int)0x80020005,	/* SCE_KERNEL_ERROR_INVALID_ARGUMENT */
 	UDCD_STATUS_CABLE_DISCONNECTED = 0x0010,
 	UDCD_DEVICE_INFO_SIZE          = 0x40,
+
+	MODLIST_FLAGS_ALL              = 0xFF,
+	MAX_KERNEL_MODS                = 96,
+	GPU_PDE_COUNT                  = 1024,
+	GPU_CTX_WALK_LIMIT             = 32,
+
+	PAR_FAULT_BIT                  = 0x00000001u,
+	PAR_SUPERSECTION_BIT           = 0x00000002u,
+	PAR_SUPERSECTION_BASE_MASK     = 0xFF000000u,
+	PAR_SUPERSECTION_OFF_MASK      = 0x00FFFFFFu,
+	PAR_PAGE_BASE_MASK             = 0xFFFFF000u,
+	PAR_PAGE_OFF_MASK              = 0x00000FFFu,
+	DACR_ALL_CLIENT                = 0x55555555u,
 };
+
+/* 3.65-CEX SceGpuEs4 native page-table and per-process MMU context layouts */
+typedef struct GameosGpuPageTable {
+	uint32_t  reserved_head;
+	void     *pool;
+	uint32_t *entries;
+	uint32_t  page_shift;		/* +0x0C: 12=4K .. 22=4M */
+	uint32_t  entry_count;		/* +0x10: 1024 .. 1 */
+	uint32_t  physical_address;
+	uint32_t  reserved_tail;
+} GameosGpuPageTable;
+
+_Static_assert(sizeof(GameosGpuPageTable) == 0x1C, "GameosGpuPageTable size");
+
+typedef struct GameosGpuMemoryContext {
+	uint32_t                        pid;				/* +0x0000 */
+	uint32_t                        pd_uid;				/* +0x0004 */
+	uint32_t                       *page_directory;		/* +0x0008 */
+	uint32_t                        pd_paddr;			/* +0x000C */
+	uint32_t                        pool_uid;			/* +0x0010 */
+	void                           *pool_heap;			/* +0x0014 */
+	GameosGpuPageTable             *page_tables[GPU_PDE_COUNT];	/* +0x0018 */
+	void                           *heaps;				/* +0x1018 */
+	void                           *res_item;			/* +0x101C */
+	struct GameosGpuMemoryContext  *next;				/* +0x1020 */
+	int                             pls_uid;			/* +0x1024 */
+} GameosGpuMemoryContext;
+
+_Static_assert(offsetof(GameosGpuMemoryContext, page_tables) == 0x0018, "page_tables offset");
+_Static_assert(offsetof(GameosGpuMemoryContext, next)        == 0x1020, "next offset");
+_Static_assert(sizeof(GameosGpuMemoryContext)                == 0x1028, "GameosGpuMemoryContext size");
 
 /* 3.65-CEX SceUdcdDeviceState (0x18 bytes) */
 typedef struct GameosUdcdDeviceState {
@@ -30,10 +73,149 @@ typedef struct GameosUdcdDeviceState {
 _Static_assert(sizeof(GameosUdcdDeviceState) == 0x18, "GameosUdcdDeviceState size");
 
 static GameosCrashTriggerFn g_crash_handler = NULL;
+static uintptr_t            g_gpu_es4_seg1  = 0;
+
+static int streq_nostdlib(const char *a, const char *b)
+{
+	while (*a != '\0' && *a == *b) {
+		a++;
+		b++;
+	}
+	return *a == *b;
+}
+
+static void zero_bytes_nostdlib(void *dst, size_t len)
+{
+	volatile uint8_t *p = (volatile uint8_t *)dst;
+
+	for (size_t i = 0; i < len; i++)
+		p[i] = 0;
+}
+
+static uintptr_t resolve_gpu_es4_seg1(void)
+{
+	if (g_gpu_es4_seg1 != 0)
+		return g_gpu_es4_seg1;
+
+	SceUID  modids[MAX_KERNEL_MODS];
+	SceSize num = MAX_KERNEL_MODS;
+
+	if (gameosGetModuleList(SCE_KERNEL_PROCESS_ID, MODLIST_FLAGS_ALL, 1, modids, &num) < 0)
+		return 0;
+
+	for (SceSize i = 0; i < num; i++) {
+		SceKernelModuleInfo mod_info;
+
+		zero_bytes_nostdlib(&mod_info, sizeof(mod_info));
+		mod_info.size = sizeof(mod_info);
+
+		if (gameosGetModuleInfo(SCE_KERNEL_PROCESS_ID, modids[i], &mod_info) != 0)
+			continue;
+
+		if (streq_nostdlib(mod_info.module_name, "SceGpuEs4")) {
+			g_gpu_es4_seg1 = (uintptr_t)mod_info.segments[1].vaddr;
+			return g_gpu_es4_seg1;
+		}
+	}
+
+	return 0;
+}
 
 uint32_t gameosRuntimeGetVersion(void)
 {
 	return GAMEOS_RUNTIME_VERSION;
+}
+
+/*
+ * GameosRuntime::gameosRuntimeInspectMapping (0x474D5202)
+ *
+ * Queries the calling process's live ARMv7 hardware translation (ATS1CUR ->
+ * PAR, reporting PA and PAR[1] 16 MiB Supersection status) and SceGpuEs4
+ * SGX543 page directory entry (PDE flags, GpuPageTable->pageShift, entryCount).
+ */
+int gameosRuntimeInspectMapping(const void *va, GameosMappingInfo *user_out)
+{
+	uint32_t state;
+	int      ret = GAMEOS_STUBS_OK;
+
+	ENTER_SYSCALL(state);
+
+	if (va == NULL || user_out == NULL) {
+		ret = GAMEOS_STUBS_ERR_INVALID_ARG;
+		goto out;
+	}
+
+	GameosMappingInfo info;
+	zero_bytes_nostdlib(&info, sizeof(info));
+	info.size = sizeof(info);
+
+	/* Hardware ARMv7 user-read translation under IRQ mask + DACR_ALL_CLIENT */
+	uint32_t cpsr;
+	uint32_t dacr;
+	uint32_t par;
+	uint32_t all_client = DACR_ALL_CLIENT;
+	__asm__ volatile(
+		"mrs %0, cpsr\n\t"
+		"cpsid i\n\t"
+		"mrc p15, 0, %1, c3, c0, 0\n\t"
+		"mcr p15, 0, %4, c3, c0, 0\n\t"
+		"isb\n\t"
+		"mcr p15, 0, %3, c7, c8, 2\n\t"
+		"isb\n\t"
+		"mrc p15, 0, %2, c7, c4, 0\n\t"
+		"mcr p15, 0, %1, c3, c0, 0\n\t"
+		"isb\n\t"
+		"msr cpsr_c, %0\n\t"
+		: "=&r"(cpsr), "=&r"(dacr), "=&r"(par)
+		: "r"(va), "r"(all_client)
+		: "memory"
+	);
+
+	info.cpu_par = par;
+	if ((par & PAR_FAULT_BIT) == 0u) {
+		uintptr_t vaddr = (uintptr_t)va;
+
+		if ((par & PAR_SUPERSECTION_BIT) != 0u) {
+			info.cpu_supersection = 1u;
+			info.pa = (par & PAR_SUPERSECTION_BASE_MASK) |
+			          (uint32_t)(vaddr & PAR_SUPERSECTION_OFF_MASK);
+		} else {
+			info.cpu_supersection = 0u;
+			info.pa = (par & PAR_PAGE_BASE_MASK) |
+			          (uint32_t)(vaddr & PAR_PAGE_OFF_MASK);
+		}
+	}
+
+	/* Inspect calling process's SGX543 Page Directory Entry if SceGpuEs4 is live */
+	uintptr_t gpu_seg1 = resolve_gpu_es4_seg1();
+	if (gpu_seg1 != 0) {
+		uint32_t cur_pid = (uint32_t)gameosGetProcessId();
+		const GameosGpuMemoryContext *ctx =
+			*(GameosGpuMemoryContext *const *)(gpu_seg1 + GAMEOS_GPU_ES4_PROC_CTX_LIST_OFF);
+
+		for (int steps = 0; ctx != NULL && steps < GPU_CTX_WALK_LIMIT; steps++) {
+			if (ctx->pid == cur_pid) {
+				uint32_t pde_idx = ((uint32_t)(uintptr_t)va) >> 22;
+
+				if (ctx->page_directory != NULL)
+					info.gpu_pde = ctx->page_directory[pde_idx];
+
+				const GameosGpuPageTable *pt = ctx->page_tables[pde_idx];
+				if (pt != NULL) {
+					info.gpu_page_shift = pt->page_shift;
+					info.gpu_pt_entries = pt->entry_count;
+				}
+				break;
+			}
+			ctx = ctx->next;
+		}
+	}
+
+	ret = gameosKernelCopyToUser(user_out, &info, sizeof(info));
+
+out:
+	EXIT_SYSCALL(state);
+	return ret;
 }
 
 int gameos_stub_ret0(void)

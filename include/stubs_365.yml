@@ -71,6 +71,7 @@ modules:
         functions:
           gameosGetSystemInfo: 0x7E280B69
           gameosGetSystemTimeWide: 0xF4EE4FA9
+          gameosGetProcessId: 0x9DCB4B7A
           gameosGetThreadDebugRegs: 0x5022689D
           gameosGetThreadInfoForDebugger: 0xDD8D9429
           gameosIsThreadDebugSuspended: 0xA0B1AB21

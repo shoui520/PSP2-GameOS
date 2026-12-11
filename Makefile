@@ -75,8 +75,8 @@ nid_check: loader supervisor stubs net_ps_stub
 		$(BUILD)/kernel/stubs/gameos_stubs.velf \
 		$(BUILD)/kernel/net_ps_stub/net_ps_stub.velf
 
-memtest:
-	$(CMAKE) -S apps/memtest -B $(BUILD)/apps/memtest
+memtest: stubs
+	$(CMAKE) -S apps/memtest -B $(BUILD)/apps/memtest -DGAMEOS_BUILD_DIR=$(BUILD)
 	$(CMAKE) --build $(BUILD)/apps/memtest
 
 sdk:

@@ -10,10 +10,15 @@ endif()
 project(gameos_memtest C)
 include("${VITASDK}/share/vita.cmake" REQUIRED)
 
+if(NOT DEFINED GAMEOS_BUILD_DIR)
+  get_filename_component(GAMEOS_BUILD_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../build" ABSOLUTE)
+endif()
+
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=gnu11 -Wall -Wextra -O2")
 
 add_executable(gameos_memtest main.c)
 target_link_libraries(gameos_memtest
+  ${GAMEOS_BUILD_DIR}/kernel/stubs/stubs/libGameosStubs_stub_weak.a
   SceGxm_stub
   SceDisplay_stub
   SceCtrl_stub

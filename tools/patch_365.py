@@ -388,15 +388,26 @@ def build_nsbl(kd_mb, out_name):
 
 
 # ==============================================================================
-# 1b. sysmem.elf -> sysmem.skprx (Linear 128 MiB CDRAM VA + 368 MiB UserUncache)
+# 1b. sysmem.elf -> sysmem.skprx (Linear 128M CDRAM + 368M Uncache + 4M/16M Align)
 # ==============================================================================
 def build_sysmem():
-    print("\n=== Patching sysmem.elf (Linear 128 MiB CDRAM VA + 368 MiB SceKernelUserUncache) ===")
+    print("\n=== Patching sysmem.elf (Linear CDRAM + 368M UserUncache + 4M/16M Superpages) ===")
     src = os.path.join(FW_DIR, "elf/os0/kd/sysmem.elf")
     buf = bytearray(open(src, "rb").read())
     _, _, phdrs = parse_elf_phdrs(buf)
     relocs = decode_sce_reloc_offsets(buf, phdrs)
     seg0_off, seg0_va = phdrs[0][1], phdrs[0][2]
+    cave_va = 0x8102f280
+
+    cave = assemble_cave_file(
+        os.path.join(CAVES_DIR, "sysmem_cave.S"),
+        cave_va,
+        defsyms={
+            "sysmem_va_alloc_orig":    0x8100b76c | 1,
+            "sysmem_phy1m_alloc_orig": 0x8100dd48 | 1,
+            "sysmem_cdram_alloc_orig": 0x8100ec1c | 1,
+        },
+    )
 
     code_patches = [
         # MemBlockCdramPbase (user): pa = va - 0x40000000 (va + 0xc0000000)
@@ -423,6 +434,23 @@ def build_sysmem():
         (0x8100bbe6,
          bytes.fromhex("b3f1c24f" "a16a" "2cbf" "03f13f43" "03f14743"),
          assemble_thumb("ldr r1, [r4, #40]; add.w r3, r3, #0xc0000000; nop; nop; nop; nop; nop", 0x8100bbe6)),
+        # Hook 1: PartitionAllocMemBlockCoreByCommandRaw -> promote domain-0 >=4M/16M VA alignment
+        (0x8100bb12,
+         bytes.fromhex("fff72bfe"),
+         assemble_thumb("bl target", 0x8100bb12, {"target": (cave_va + 0x00) | 1})),
+        # Hook 2a: PhyMemPartAllocPhyPageBuddyRaw buddy 1M refill -> allocate from low end (0x11)
+        # so the 512 MiB-aligned top end (0x60000000 down) stays unfragmented for 4M/16M superblocks
+        (0x8100e0a6,
+         bytes.fromhex("1322"),
+         bytes.fromhex("1122")),
+        # Hook 2b: PhyMemPartAllocPhyPageBuddyRaw >=1M direct alloc -> 16M/4M top-down aligned PA carve
+        (0x8100e0f4,
+         bytes.fromhex("fff728fe"),
+         assemble_thumb("bl target", 0x8100e0f4, {"target": (cave_va + 0x04) | 1})),
+        # Hook 3: PartitionAllocMemBlockCdram -> promote >=4M/16M CDRAM alignment (aligns PA+VA)
+        (0x8100b8c2,
+         bytes.fromhex("03f0abf9"),
+         assemble_thumb("bl target", 0x8100b8c2, {"target": (cave_va + 0x08) | 1})),
     ]
 
     # s_userPartitions[] (0x810289C0): reclaim upper 112 MiB of unused
@@ -451,6 +479,7 @@ def build_sysmem():
     all_patches = code_patches + data_patches
     check_no_reloc_overlap("sysmem.elf", relocs, seg0_va, all_patches)
     patch_bytes_checked(buf, seg0_off, seg0_va, all_patches, "sysmem.elf")
+    append_seg0_cave(buf, cave_va, cave, "sysmem")
 
     elf_out = os.path.join(OUT_DIR, "sysmem.elf")
     skprx_out = os.path.join(OUT_DIR, "sysmem.skprx")

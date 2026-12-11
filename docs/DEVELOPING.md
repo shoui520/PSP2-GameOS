@@ -180,6 +180,13 @@ User virtual address space limits in GameOS (3.650.011-CEX):
 
 GameOS expands `SceKernelUserUncache` from 256 MiB to **368 MiB** (reclaiming 112 MiB of the unused `SceKernelUserCDialogNC` window inside SGX543 Heap 20, aligned to `TinyPartitionInitRaw`'s 16 MiB granularity). Static GPU-read assets (textures, static VBOs/IBOs, ring buffers) benefit from `USER_RW_UNCACHE` up to 368 MiB because SGX543 bypasses `TA_ACP` and avoids Cortex-A9 L1/L2 snoop contention. Dynamic CPU-read/write buffers—or single allocations exceeding 368 MiB—should use cached `USER_RW` (`vglUseCachedMem(GL_TRUE)`). `SceGpuEs4` automatically sizes its SGX543 page-table pools for the active profile's Main + 128 MiB CDRAM partitions.
 
+### Hardware Superpages (ARMv7 16 MiB Supersections & SGX543 4 MiB GPU Pages)
+
+Allocations `>= 4 MiB` and `>= 16 MiB` in `USER_RW`, `USER_RW_UNCACHE`, and `USER_CDRAM_RW` (without explicit `SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_ALIGNMENT`) are automatically promoted by `SceSysmem` to 4 MiB / 16 MiB VA and PA alignment, with transparent fallback to 1 MiB under fragmentation:
+
+- **Cortex-A9 CPU MMU:** Contiguous 16 MiB-aligned ranges map as **ARMv7 16 MiB Supersections**, expanding L1 TLB coverage by 16× over 1 MiB sections across large heaps and frame arenas.
+- **SGX543 GPU MMU:** Mapped 4 MiB-aligned GPU ranges automatically use `SceGpuEs4`'s **4 MiB variable page size** (`pageShift = 22`, 1 PTE / 16 B page table per 4 MiB PDE instead of 1,024 × 4 KiB PTEs / 4 KiB page table), reducing SGX543 TLB pressure and GPU page-table pool consumption. To maximize superpage coverage, allocate large heaps and GPU pools in multiples of 4 MiB or 16 MiB rather than many small scattered memblocks.
+
 ### Recommended `vitaGL` Configuration
 
 On non-Venezia profiles, `PhyCont` is only **1 MiB**. Disable `vitaGL`'s PhyCont extra-memory pool (`vglUseExtraMem(GL_FALSE)`) when `size_phycont < 16 MiB`. Leave `vglUseCachedMem(GL_FALSE)` (default) for up to ~364 MiB of direct non-ACP `VGL_MEM_RAM`, or enable `vglUseCachedMem(GL_TRUE)` if you need CPU-cached GPU buffers or >364 MiB of `VGL_MEM_RAM`:
