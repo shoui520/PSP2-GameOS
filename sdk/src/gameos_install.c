@@ -568,9 +568,10 @@ static void sanitize_existing_gameos_tai_config(void)
 static void ensure_gameos_tai_config(void)
 {
 	/*
-	 * GameOS natively unlocks CPU3 + thread attributes in threadmgr.skprx and
-	 * preserves open FDs across suspend/resume in iofilemgr.skprx, so only
-	 * kubridge.skprx is auto-inherited into ur0:gameos/tai.txt.
+	 * GameOS natively unlocks CPU3, thread attributes, and ForVM/ForMono
+	 * threadmgr calls in threadmgr.skprx and preserves open FDs across
+	 * suspend/resume in iofilemgr.skprx, so only kubridge.skprx is
+	 * auto-inherited into ur0:gameos/tai.txt.
 	 */
 	static const char *const default_plugins[] = {
 		"ur0:tai/kubridge.skprx",

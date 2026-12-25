@@ -144,7 +144,7 @@ FW_CONFIGS = {
             "delta": 0x0,
         },
         "modulemgr": {"path": 0x8100d4e4, "flags": 0x8100d0a4},
-        "threadmgr": {"attr_skip": 0x81006294, "attr_ok": 0x810062a8},
+        "threadmgr": {"attr_skip": 0x81006294, "attr_ok": 0x810062a8, "vm_title": 0x81028770},
         "appmgr": {
             "sr1": (0x810012d8, "26f0f6ec"),
             "sr2": (0x810013ce, "26f07cec"),
@@ -203,7 +203,7 @@ FW_CONFIGS = {
             "delta": 0xe4,
         },
         "modulemgr": {"path": 0x8100d434, "flags": 0x8100ced4},
-        "threadmgr": {"attr_skip": 0x8100622c, "attr_ok": 0x81006240},
+        "threadmgr": {"attr_skip": 0x8100622c, "attr_ok": 0x81006240, "vm_title": 0x810286e4},
         "appmgr": {
             "sr1": (0x810012d8, "26f000ed"),
             "sr2": (0x810013ce, "26f086ec"),
@@ -1487,11 +1487,11 @@ def build_lowio():
 
 
 # ==============================================================================
-# 6g. os0:kd/threadmgr.elf -> threadmgr.skprx (Native 4th core CPU3 + thread attrs)
+# 6g. os0:kd/threadmgr.elf -> threadmgr.skprx (Native CPU3 + attrs + ForVM/ForMono)
 # ==============================================================================
 def build_threadmgr():
     c = CFG["threadmgr"]
-    print(f"\n=== Patching threadmgr.elf [{CFG['label']}] (Native 4th core CPU3 + SystemProgram attrs) ===")
+    print(f"\n=== Patching threadmgr.elf [{CFG['label']}] (Native CPU3 + SystemProgram attrs + ForVM/ForMono) ===")
     src = fw_kd_elf("threadmgr")
     buf = bytearray(open(src, "rb").read())
     _, _, phdrs = parse_elf_phdrs(buf)
@@ -1507,6 +1507,12 @@ def build_threadmgr():
         # THREAD_ATTR_VM (0x04000000) and also gain extended attrs (e.g. THREAD_ATTR_UNLIMITED) while preserving ip.
         (c["attr_skip"], bytes.fromhex("0028"),
          assemble_thumb("b.n target", c["attr_skip"], {"target": c["attr_ok"] | 1})),
+        # isVirtualMachineTitle: return 1 right after the relocated movw/movt prologue
+        # (+0xc: `add.w r4, r4, #0x4c0` -> `movs r0, #1; pop {r4, pc}`) so ForVM / ForMono
+        # threadmgr syscalls (Suspend/Resume/GetThreadContext) work on any thread without
+        # requiring CapUnlocker or a hardcoded Sony VM TitleID.
+        (c["vm_title"], bytes.fromhex("04f59864"),
+         assemble_thumb("movs r0, #1\npop {r4, pc}", c["vm_title"])),
     ]
     check_no_reloc_overlap("threadmgr.elf", relocs, seg0_va, patches)
     patch_bytes_checked(buf, seg0_off, seg0_va, patches, "threadmgr.elf")
@@ -1517,6 +1523,9 @@ def build_threadmgr():
     pack_fself(elf_out, skprx_out, fw_path("fs/os0/kd/threadmgr.skprx"), compress=True)
 
     print(disasm_thumb(buf[seg0_off + (0x8100115c - seg0_va):seg0_off + (0x8100116c - seg0_va)], 0x8100115c))
+    print("  -- isVirtualMachineTitle --")
+    vm_fn = c["vm_title"] - 0xc
+    print(disasm_thumb(buf[seg0_off + (vm_fn - seg0_va):seg0_off + (vm_fn + 0x14 - seg0_va)], vm_fn))
     print(f"  -> wrote {skprx_out} ({os.path.getsize(skprx_out)} bytes)")
     return skprx_out
 
